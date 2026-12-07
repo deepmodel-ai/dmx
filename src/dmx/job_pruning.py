@@ -8,9 +8,10 @@ runs ``prune-jobs`` before ``create-pr``; ``dmx prune-jobs`` runs it by hand.
 A job is removed when:
 
 - every loop run in its folder has finished (``complete`` or ``failed``);
-- the folder is at the tip of ``branch_base``, so its PR merged;
+- the folder is at the tip of the ticket's base (``base`` in its spec,
+  else ``branch_base``, GH-168), so its PR merged;
 - its newest run finished more than ``older_than`` ago (a folder with no
-  runs uses the date of the last commit on ``branch_base`` that touched it).
+  runs uses the date of the last commit on that base that touched it).
 
 It is never removed when it is the current ticket, when its
 ``activeContext.md`` still has Open Learnings or Open Decisions, or when it
@@ -34,6 +35,7 @@ from fastmcp import (
     FastMCP,  # noqa: TCH002 — needed at runtime for FastMCP annotation resolution
 )
 
+from dmx.branch_roles import is_protected_branch, ticket_base
 from dmx.exceptions import AmbiguousActiveRun, DmxError, WorkspaceRootInvalid
 from dmx.learnings import has_waiting
 from dmx.loop_state import (
@@ -112,7 +114,7 @@ def _blocked(root: Path) -> str | None:
     base = _read_config_value(root, "branch_base")
     if base is None:
         return "`branch_base` is not set in `.dmx/config.md`. Run /dmx/init to set it."
-    if branch in {base, _read_config_value(root, "production_branch")}:
+    if is_protected_branch(root, branch):
         return (
             f"`{branch}` is a protected branch; finished jobs are removed through a PR. "
             "Run this on a feature branch."
@@ -121,7 +123,7 @@ def _blocked(root: Path) -> str | None:
 
 
 def _base_ref(root: Path) -> str | None:
-    base = _read_config_value(root, "branch_base")
+    base = ticket_base(root)
     if base is None:
         return None
     for ref in (f"origin/{base}", base):
@@ -221,8 +223,7 @@ def plan_prune(root: Path, older_than: timedelta, *, now: datetime | None = None
         return PrunePlan(blocked=blocked)
     ref = _base_ref(root)
     if ref is None:
-        base = _read_config_value(root, "branch_base")
-        return PrunePlan(blocked=f"`{base}` was not found locally or on `origin`.")
+        return PrunePlan(blocked=f"`{ticket_base(root)}` was not found locally or on `origin`.")
     jobs_root = root / _JOBS_DIR
     if not jobs_root.is_dir():
         return PrunePlan(blocked=None)
@@ -301,12 +302,12 @@ def register_job_pruning_tools(app: FastMCP) -> None:
 
         Called by the ``prune-jobs`` step of the release loop, before
         ``create-pr``. A job is removed when all its loop runs finished, it
-        is on ``branch_base``, and its newest run finished more than
+        is on the ticket's base, and its newest run finished more than
         ``older_than_days`` ago. The current ticket, jobs with open
         learnings or decisions, and jobs with uncommitted changes are kept.
         The commit is "chore: remove N finished jobs" and holds only the
-        removals. Refuses on ``branch_base``, ``production_branch`` and a
-        detached HEAD.
+        removals. Refuses on a protected branch (``branch_base``, a
+        ``branch_base_alternates`` match or ``production_branch``) and a detached HEAD.
 
         Args:
             older_than_days: Minimum age in days. Defaults to 30.

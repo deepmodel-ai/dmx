@@ -247,7 +247,7 @@ def _parse_days(_ctx: click.Context, _param: click.Parameter, value: str) -> int
 def prune_jobs(*, older_than_days: int, dry_run: bool, workspace_root: Path | None) -> None:
     """Remove finished jobs from .dmx/jobs/ in one commit.
 
-    A job is finished when all its loop runs are, and it is on branch_base.
+    A job is finished when all its loop runs are, and it is on the ticket's base.
     The current ticket, jobs with open learnings or decisions, and jobs with
     uncommitted changes are kept. The release loop runs this before create-pr.
     """

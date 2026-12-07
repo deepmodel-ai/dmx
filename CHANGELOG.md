@@ -9,6 +9,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **(GH-168)** Tickets can start from more than one integration branch. `branch_base` stays the default. List the others in `.dmx/config.md` as names or glob patterns, such as gitflow's `branch_base_alternates: ["release/*"]`, or a long-lived branch per release or team.
+  - **A ticket's base is the branch you start it from.** The spec loop starts from `branch_base` or any alternate, and tells `create-ticket` which one it is. When it isn't `branch_base`, `create-ticket` says so and asks before creating anything, unless the request already says the work belongs there. From any other branch the spec loop refuses, and with alternates set it tells the agent to ask the developer which branch the work belongs on rather than switching itself. On an integration branch with no ticket yet, changes are measured against that branch, so its own commits don't show up as the ticket's. It records `base: <branch>` in the spec's frontmatter, and so do `derive-ticket` and `create-branch`. Hotfix specs record `production_branch`.
+  - **Everything that measured a ticket against `branch_base` uses its base.** That's the branch it's cut from, the PR target, and the changed files behind `run_tests`, the components line and `dmx check`. It's also the validate diff, `/dmx/sync-branch`, `/dmx/close-ticket`, the PR description and `prune-jobs`. A ticket cut from an alternate would otherwise count that branch's own commits as its changes and fail the scope check, and syncing it would pull in another branch's work.
+  - **Releases can come from an alternate.** `/dmx/release-merge`, `/dmx/draft-release-note` and `/dmx/create-release` release the integration branch you're on, or the one named by the new `source` argument, such as `source: release/2.4`. On a branch that isn't an integration branch, `release-merge` and `draft-release-note` ask which one to release instead of assuming `branch_base`.
+  - **Every alternate is protected**, like `branch_base`. dmx doesn't commit loop state to them, the layout migration, `prune-jobs` and `/dmx/update-shared-sources` refuse to run there, and `/dmx/commit` asks first. `/dmx/update-shared-sources` now also refuses on `production_branch`.
+  - `get_context` returns the ticket's `base_branch`. `dmx check` lists the alternates and shows the current ticket's base. It reports a `branch_base_alternates` value it can't read, such as an unquoted pattern starting with `*`, and warns when a pattern matches ticket branches.
+  - `/dmx/init` offers `branch_base_alternates` when `origin` has several branches with a prefix such as `release/`.
+  - A spec without `base` uses `branch_base`, and a repo without `branch_base_alternates` behaves as before. Several production lines, with releases tagged on each maintained branch, aren't supported yet.
+
+### Fixed
+
+- **(GH-168)** `/dmx/close-ticket` no longer opens a back-merge PR from a branch into itself. When `production_branch` and `branch_base` are the same branch, every ticket's PR targets it, so every merged PR looked like a hotfix. The back-merge step is now skipped in that case.
+- **(GH-168)** Release notes reach the release PR. `draft-release-note` committed the notes to whatever branch you were on, so run from anywhere but the released branch, they never appeared in the PR `release-merge` opened. It now stops unless you're on the branch being released, and `release-merge` reads the notes from that branch on `origin`.
+- The layout migration's "protected branch" and "detached HEAD" messages suggest `chore-dmx-upgrade` as the branch name, not the 0.6-era `chore/dmx-0.6-upgrade`.
+
 ## [0.8.5] — 2026-10-28
 
 **Upgrading from 0.8.4.** Bump the version you pin, restart your IDE, then run `/dmx/upgrade` once in each repo: the rules changed (workflow version 0.8.5). Codex and Copilot now get the full rules in `AGENTS.md` and `.github/copilot-instructions.md`; for Cursor, Claude Code and Antigravity the rules file gets shorter. `/dmx/upgrade` now puts the upgrade on its own branch, `chore-dmx-upgrade-0.8.5`, commits it and offers to open the PR, so run it with no uncommitted changes. Commits, PRs and issues no longer carry AI attribution lines; set `ai_attribution: keep` in `.dmx/config.md` to keep them.

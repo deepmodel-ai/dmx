@@ -10,14 +10,14 @@ You are implementing the next phase of the current branch's work. Follow every s
 
 ## Step 1 — Load configuration and protected branch check
 
-Read `.dmx/config.md`, or reuse it if you already have it this session. Extract `branch_base` and `production_branch`.
+Read `.dmx/config.md`, or reuse it if you already have it this session. Extract `branch_base`, `branch_base_alternates` (names or glob patterns; often absent) and `production_branch`.
 
 Run:
 ```
 git branch --show-current
 ```
 
-Protected branches: `master`, `main`, `staging`, `development`, plus `{config.branch_base}` and `{config.production_branch}` when set in config (treat duplicate names once).
+Protected branches: `master`, `main`, `staging`, `development`, plus `{config.branch_base}`, any branch matching a `branch_base_alternates` entry, and `{config.production_branch}` when set in config (treat duplicate names once).
 
 If the current branch is one of the protected branches:
 1. Tell the user which branch they are on.

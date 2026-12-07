@@ -39,6 +39,7 @@ from fastmcp import (
     FastMCP,  # noqa: TCH002 — needed at runtime for FastMCP annotation resolution
 )
 
+from dmx.branch_roles import is_protected_branch
 from dmx.exceptions import AmbiguousActiveRun, WorkspaceRootInvalid
 from dmx.loop_memory import read_open_items
 from dmx.loop_state import (
@@ -52,10 +53,6 @@ from dmx.loop_state import (
     root_ticket_files_belong_to,
     ticket_file,
     usable_ticket,
-)
-from dmx.loop_tools import (  # noqa: PLC2701 — same package, no public API split
-    _read_branch_base,
-    _read_config_value,
 )
 from dmx.shared_sources import (
     LockEntry,
@@ -158,13 +155,12 @@ def _blocked(root: Path) -> str | None:
     if branch is None:
         return (
             "HEAD is detached. Check out a branch for the upgrade "
-            "(e.g. `git checkout -b chore/dmx-0.6-upgrade`), then run `/dmx/upgrade` again."
+            "(e.g. `git checkout -b chore-dmx-upgrade`), then run `/dmx/upgrade` again."
         )
-    protected = {_read_branch_base(root), _read_config_value(root, "production_branch")}
-    if branch in protected:
+    if is_protected_branch(root, branch):
         return (
             f"`{branch}` is a protected branch; the migration is committed through a PR. "
-            "Create a branch first (e.g. `git checkout -b chore/dmx-0.6-upgrade`), "
+            "Create a branch first (e.g. `git checkout -b chore-dmx-upgrade`), "
             "then run `/dmx/upgrade` again."
         )
     return None
@@ -375,8 +371,8 @@ def register_layout_migration_tools(app: FastMCP) -> None:
         Locks shared sources vendored in ``.dmx/vendor/`` at their recorded
         commits (fetching them), removes ``.dmx/vendor/`` when every one
         locked, and git-ignores ``.dmx/.cache/``.
-        Refuses on ``branch_base``, ``production_branch`` and a detached
-        HEAD. Does not commit.
+        Refuses on a protected branch (``branch_base``, a ``branch_base_alternates``
+        match or ``production_branch``) and a detached HEAD. Does not commit.
 
         Args:
             dry_run: When true (the default), change nothing.

@@ -17,7 +17,7 @@ If it doesn't exist, stop: "Project configuration not found. Run /dmx/init first
 
 ## Step 2 — Read spec.md
 
-Read `spec.md`.
+Read `spec.md`. Store `base`: the `base` in its frontmatter, the branch the ticket was cut from, else `branch_base`.
 
 If the file does not exist, stop: "spec.md not found. Run `/dmx/create-ticket` or `/dmx/create-branch` first."
 
@@ -40,12 +40,12 @@ If `tasks.md` is missing, stop: "tasks.md not found. Run `/dmx/plan` first."
 
 Run:
 ```
-git diff origin/{config.branch_base}..HEAD
-git diff origin/{config.branch_base}..HEAD --stat
+git diff origin/{base}..HEAD
+git diff origin/{base}..HEAD --stat
 git rev-parse HEAD
 ```
 
-If the diff is empty, stop: "No changes found against {config.branch_base}. Nothing to validate."
+If the diff is empty, stop: "No changes found against {base}. Nothing to validate."
 
 Keep the `git rev-parse HEAD` output — you'll need it in Step 9.
 

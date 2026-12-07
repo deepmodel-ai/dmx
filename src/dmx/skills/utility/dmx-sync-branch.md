@@ -8,12 +8,13 @@ arguments:
     required: false
 ---
 
-You are syncing the current branch with the latest integration branch (`branch_base`). Follow every step in order.
+You are syncing the current branch with the latest version of the branch it was cut from: its base. Follow every step in order.
 
 ## Step 1 — Load project configuration
 
 Read `.dmx/config.md`, or reuse it if you already have it this session. Extract:
-- `branch_base` → integration branch to sync from
+- `branch_base` → integration branch
+- `branch_base_alternates` → other branches tickets may start from, as names or glob patterns (often absent)
 - `production_branch` → production branch (when set in config)
 
 If it doesn't exist, stop: "Project configuration not found. Run /dmx/init to set up this project."
@@ -32,7 +33,9 @@ git branch --show-current
 
 Store as `current_branch`.
 
-Guard: if `current_branch` is a protected branch — `master`, `main`, `staging`, `development`, `{config.branch_base}`, or `{config.production_branch}` when set in config — stop: "This command is only for feature or bug branches. Do not sync protected branches with it."
+Guard: if `current_branch` is a protected branch — `master`, `main`, `staging`, `development`, `{config.branch_base}`, a branch matching a `branch_base_alternates` entry, or `{config.production_branch}` when set in config — stop: "This command is only for feature or bug branches. Do not sync protected branches with it."
+
+Store `base`: the `base` in this ticket's `spec.md` frontmatter (the `.dmx/jobs/` folder whose `spec.md` has the current `branch`), else `branch_base`. Sync from `base`, never from another branch: syncing a ticket cut from a release branch with `branch_base` would bring unreleased work into the release.
 
 ## Step 4 — Check for a clean working tree
 
@@ -69,12 +72,12 @@ git fetch origin
 
 **If `{{strategy}}` is `merge`:**
 ```
-git merge origin/{config.branch_base}
+git merge origin/{base}
 ```
 
 **If `{{strategy}}` is `rebase`:**
 ```
-git rebase origin/{config.branch_base}
+git rebase origin/{base}
 ```
 
 **If conflicts occur:** Stop. Do not continue. Output:
@@ -104,10 +107,10 @@ If push is rejected, do not force-push. Tell the user: "Push rejected — the re
 
 ## Step 8 — Return the result
 
-Run `git log origin/{config.branch_base}..HEAD --oneline` to count commits ahead.
+Run `git log origin/{base}..HEAD --oneline` to count commits ahead.
 
 Output:
 ```
-Synced {current_branch} with {config.branch_base} ({strategy}).
-{N} commit(s) ahead of {config.branch_base}. Up to date.
+Synced {current_branch} with {base} ({strategy}).
+{N} commit(s) ahead of {base}. Up to date.
 ```

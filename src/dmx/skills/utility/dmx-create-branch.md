@@ -22,7 +22,8 @@ You are creating a new branch and scaffolding the spec for active development. F
 
 Read `.dmx/config.md`, or reuse it if you already have it this session. Extract:
 - `ticketing` → `none` | `jira` | `github-issues`
-- `branch_base` → integration branch (from `/dmx/init` config)
+- `branch_base` → integration branch (from `/dmx/init` config; the default base)
+- `branch_base_alternates` → other branches tickets may start from, as names or glob patterns such as `release/*` (often absent)
 - `production_branch` → production branch (when set in config; used in behind-production guard)
 - `cloud_id`, `project_key` → Jira coordinates (only needed when ticketing is `jira`)
 - `owner`, `repo` → GitHub coordinates
@@ -104,8 +105,10 @@ Call `create_branch` on `user-github`:
 owner:       {owner}
 repo:        {repo}
 branch:      {branch name from Step 5}
-from_branch: {config.branch_base}
+from_branch: {base}
 ```
+
+`base` is the current branch (`git rev-parse --abbrev-ref HEAD`) when it is `branch_base` or matches a `branch_base_alternates` entry (`*` matches any characters), else `branch_base`. If it is not `branch_base`, tell the developer: "Cutting `{branch_name}` from `{base}`; its PR will target `{base}`."
 
 If branch already exists, stop: "Branch `{branch_name}` already exists on origin."
 
@@ -129,6 +132,7 @@ If that `spec.md` already exists, skip and note: "Spec already exists — skippi
 ---
 ticket: {ticket_ref or ""}
 branch: {branch_name}
+base: {base}
 summary: {summary}
 ticketing: {ticketing}
 components: [{component ids}]
@@ -213,6 +217,6 @@ Next steps:
 ## Guards
 
 - Never use for hotfixes. If the user mentions "hotfix" or "production incident", direct them to `/dmx/hotfix`.
-- If `branch_base` in config appears far behind `{config.production_branch}`, warn: "Your base branch appears behind the production branch — consider syncing before branching."
+- If `base` is `branch_base` and appears far behind `{config.production_branch}`, warn: "Your base branch appears behind the production branch — consider syncing before branching."
 - If `.dmx/` does not exist, stop: "Memory bank not found. Run /dmx/init to set up this project."
 - For `none` mode, if neither `{{ticket_id}}` nor `{{description}}` was provided, stop: "Provide a `description` when ticketing is disabled."

@@ -28,8 +28,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from dmx.branch_roles import is_protected_branch
 from dmx.loop_state import current_branch
-from dmx.loop_tools import _read_branch_base  # noqa: PLC2701 — same package, no public API split
 from dmx.shared_sources import (
     LockEntry,
     SharedSource,
@@ -85,32 +85,30 @@ _APP_REPO_OWNER = "<app repo>"
 
 
 def require_non_base_branch_error(root: Path) -> str | None:
-    """Return an error message if ``/dmx/update-shared-sources`` runs on ``branch_base``.
+    """Return an error message if ``/dmx/update-shared-sources`` runs on a protected branch.
 
-    ``/dmx/update-shared-sources`` produces a commit (the lock), and every
-    other write path in dmx already enforces that commits go through a
-    reviewed PR rather than landing directly on ``branch_base`` — the
-    release loop, ``close-ticket``, ``check_pr_ready``'s dirty-tree check.
-    This is the same guard applied in the opposite direction from the
-    ``spec`` loop's ``require_branch: base`` (which requires *base*; this
-    requires *not-base*).
+    That is ``branch_base``, a ``branch_base_alternates`` match (GH-168) or
+    ``production_branch``. ``/dmx/update-shared-sources`` produces a commit
+    (the lock), and every other write path in dmx already enforces that
+    commits go through a reviewed PR rather than landing directly on one of
+    those branches — the release loop, ``close-ticket``, ``check_pr_ready``'s
+    dirty-tree check. This is the same guard applied in the opposite
+    direction from the ``spec`` loop's ``require_branch: base`` (which
+    requires a base; this requires *not* one).
 
-    Returns ``None`` (does not block) if ``branch_base`` or the current
-    branch can't be determined — that's a different, unrelated problem the
-    subsequent git commands will surface on their own; this guard only
-    exists to catch the one specific case where identity resolution
-    succeeds and the answer is "you're on the wrong branch."
+    Returns ``None`` (does not block) if the current branch can't be
+    determined — that's a different, unrelated problem the subsequent git
+    commands will surface on their own; this guard only exists to catch the
+    one specific case where identity resolution succeeds and the answer is
+    "you're on the wrong branch."
     """
-    branch_base = _read_branch_base(root)
-    if branch_base is None:
-        return None
     branch = current_branch(root)
-    if branch is None or branch != branch_base:
+    if branch is None or not is_protected_branch(root, branch):
         return None
     return (
-        f"Cannot run `/dmx/update-shared-sources` from `{branch_base}` — it commits "
+        f"Cannot run `/dmx/update-shared-sources` from `{branch}` — it commits "
         "`.dmx/shared-sources.lock`, and every other write path in dmx requires that go "
-        f"through a reviewed PR rather than landing on `{branch_base}` directly. Create a "
+        f"through a reviewed PR rather than landing on `{branch}` directly. Create a "
         "branch first (e.g. `git checkout -b chore/update-shared-sources`), then run "
         "`/dmx/update-shared-sources` again."
     )

@@ -5,7 +5,7 @@ A ticket's components are, in this order of reasons:
 - ``spec``: the ``components`` list in its ``spec.md`` frontmatter, which
   ``create-ticket`` writes and the developer corrects by editing it;
 - ``changed files``: every component whose ``paths`` match a file the
-  branch changed since it left ``branch_base``, committed or not. These
+  branch changed since it left the ticket's base, committed or not. These
   can't be removed by editing the list, because the change does touch them;
 - ``IDE folder``: when the spec names no components (no spec, or no
   ``components`` key), the component holding the folder the IDE opened
@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
+from dmx.branch_roles import ticket_base
 from dmx.components import (
     Component,
     ComponentSet,
@@ -127,11 +128,13 @@ def _git(root: Path, *args: str) -> list[str]:
     return result.stdout.splitlines() if result.returncode == 0 else []
 
 
-def _base_ref(root: Path) -> str | None:
-    # Imported here: loop_tools imports this module.
-    from dmx.loop_tools import _read_branch_base  # noqa: PLC0415, PLC2701
+def _base_ref(root: Path, base: str | None = None) -> str | None:
+    """The ticket's base as a ref: ``origin/<base>``, else the local branch.
 
-    base = _read_branch_base(root)
+    Without *base*, the current ticket's own (``base`` in its spec), else
+    ``branch_base`` (GH-168).
+    """
+    base = base or ticket_base(root)
     if base is None:
         return None
     for ref in (f"origin/{base}", base):
@@ -140,15 +143,18 @@ def _base_ref(root: Path) -> str | None:
     return None
 
 
-def changed_files(root: Path, *, include_dmx: bool = False) -> tuple[str, ...]:
-    """Files the branch changed since it left ``branch_base``, sorted.
+def changed_files(
+    root: Path, *, include_dmx: bool = False, base: str | None = None
+) -> tuple[str, ...]:
+    """Files the branch changed since it left the ticket's base, sorted.
 
     Committed, staged, unstaged and untracked changes, relative to *root*
     (the folder holding ``.dmx/``) and limited to it. Both sides of a
     rename count. Files under ``.dmx/`` are left out unless *include_dmx*.
+    *base* saves looking the current ticket up again when the caller has it.
     """
     found: set[str] = set()
-    ref = _base_ref(root)
+    ref = _base_ref(root, base)
     if ref is not None:
         merge_base = _git(root, "merge-base", "HEAD", ref)
         if merge_base:
@@ -195,7 +201,8 @@ def ticket_components(
     for component_id in recorded or ():
         reasons.setdefault(component_id, REASON_SPEC)
 
-    owners, repo_wide = components.components_for(changed_files(root))
+    base = ticket_base(root, job_id) if job_id else None
+    owners, repo_wide = components.components_for(changed_files(root, base=base))
     for owner in owners:
         reasons.setdefault(owner.id, REASON_CHANGED)
 

@@ -234,6 +234,19 @@ def read_spec_identity(
     return _spec_identity_in(ticket_file(workspace_root, job_id, SPEC_FILE))
 
 
+def read_spec_field(workspace_root: Path, job_id: str, key: str) -> str | None:
+    """One ``key: value`` from a job's ``spec.md`` frontmatter, or None."""
+    spec = ticket_file(workspace_root, job_id, SPEC_FILE)
+    try:
+        content = spec.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    fm_match = _FRONTMATTER_RE.match(content)
+    if not fm_match:
+        return None
+    return _frontmatter_field(fm_match.group(1), key)
+
+
 def jobs_for_branch(workspace_root: Path, branch: str) -> list[str]:
     """Job ids whose ``spec.md`` frontmatter ``branch`` is *branch*, sorted.
 
