@@ -21,7 +21,8 @@ You are closing out a merged ticket. Follow every step in order.
 
 Read `.dmx/config.md`, or reuse it if you already have it this session. Extract:
 - `ticketing` → `none` | `jira` | `github-issues`
-- `branch_base` → integration branch for checkout and back-merge
+- `branch_base` → integration branch for back-merge, and checkout when the PR's base is unknown
+- `branch_base_alternates` → other branches tickets may start from, as names or glob patterns (often absent)
 - `production_branch` → production branch (hotfix merge target)
 - `cloud_id`, `atlassian_domain` → Jira coordinates (only when ticketing is `jira`)
 - `owner`, `repo` → GitHub coordinates
@@ -46,7 +47,7 @@ If `{{branch}}` was provided, use it. Otherwise run `git branch --show-current`.
 
 Store as `close_branch`.
 
-Guard: if `close_branch` is a protected branch — `master`, `main`, `staging`, `development`, `{config.branch_base}`, or `{config.production_branch}` — stop: "Cannot close a protected branch."
+Guard: if `close_branch` is a protected branch — `master`, `main`, `staging`, `development`, `{config.branch_base}`, a branch matching a `branch_base_alternates` entry, or `{config.production_branch}` — stop: "Cannot close a protected branch."
 
 ## Step 3 — Detect the ticket reference
 
@@ -118,9 +119,11 @@ body:         "PR merged: {PR URL}"
 
 Run:
 ```
-git checkout {config.branch_base}
+git checkout {return_branch}
 git branch -D {close_branch}
 ```
+
+`return_branch` is the merged PR's `base.ref` from Step 4, unless that is `{config.production_branch}` (a hotfix), when it is `{config.branch_base}`. Without a merged PR, it is the `base` in the ticket's `spec.md` frontmatter (in the `.dmx/jobs/` folder whose `spec.md` has `branch: {close_branch}`), else `{config.branch_base}`.
 
 If the PR is confirmed merged (Step 4), `git branch -D` is safe — the code is already on the base branch. If no merged PR was found, use `git branch -d` and do not force-delete.
 
@@ -134,6 +137,8 @@ git push origin --delete {close_branch}
 If the remote branch no longer exists, ignore the error.
 
 ## Step 9 — Hotfix back-merge check
+
+Skip this step when `{config.production_branch}` is `{config.branch_base}`: every ticket's PR targets that branch, and there is nothing to back-merge into it.
 
 If `base.ref` from Step 4 is `{config.production_branch}`:
 

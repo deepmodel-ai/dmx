@@ -14,6 +14,7 @@ Nothing here writes a file.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import shutil
 import subprocess
@@ -26,6 +27,7 @@ from fastmcp import (
     FastMCP,  # noqa: TCH002 — needed at runtime for FastMCP annotation resolution
 )
 
+from dmx.branch_roles import base_alternates, base_alternates_unreadable, ticket_base
 from dmx.component_config import component_validators
 from dmx.component_tests import KNOWN_FAILURES_KEY, _test_command, plan_tests  # noqa: PLC2701
 from dmx.components import (
@@ -377,6 +379,37 @@ def _github_access(root: Path) -> list[Finding]:
     return [Finding("ok", "GitHub access: the gh CLI")]
 
 
+# Ticket branches as create-ticket names them; a base pattern must not match them.
+_TICKET_BRANCH_SAMPLES = ("feature-x", "bug-x", "chore-x", "hotfix-x")
+
+
+def _branch_base_alternates(root: Path) -> list[Finding]:
+    """``branch_base_alternates``: readable, and not matching ticket branches (GH-168)."""
+    if base_alternates_unreadable(root):
+        return [
+            Finding(
+                "error",
+                "branch_base_alternates in .dmx/config.md is not a list dmx can read",
+                'quote each pattern, e.g. branch_base_alternates: ["release/*"]',
+            )
+        ]
+    patterns = base_alternates(root)
+    if not patterns:
+        return []
+    findings = [Finding("info", f"tickets can also start from: {', '.join(patterns)}")]
+    for pattern in patterns:
+        if any(fnmatch.fnmatchcase(sample, pattern) for sample in _TICKET_BRANCH_SAMPLES):
+            findings.append(
+                Finding(
+                    "warn",
+                    f"branch_base_alternates pattern `{pattern}` matches ticket branches, "
+                    "which would then be protected",
+                    "narrow the pattern in .dmx/config.md",
+                )
+            )
+    return findings
+
+
 def check_setup(root: Path) -> list[Finding]:
     """Every Setup finding for the repo at *root*, problems after the summary line."""
     if not has_components(root):
@@ -384,6 +417,7 @@ def check_setup(root: Path) -> list[Finding]:
         return (
             findings
             + _github_access(root)
+            + _branch_base_alternates(root)
             + _locks(root, None)
             + _stray_dmx(root)
             + _old_paths(root)
@@ -396,6 +430,7 @@ def check_setup(root: Path) -> list[Finding]:
         for skipped in components.skipped
     ]
     findings += _github_access(root)
+    findings += _branch_base_alternates(root)
     findings += _dependencies(components)
     findings += _paths(root, components)
     findings += _tests(root, components)
@@ -456,6 +491,7 @@ def branch_plan(root: Path) -> dict[str, Any]:
     context = build_context(root)
     plan: dict[str, Any] = {
         "branch": current_branch(root),
+        "base": ticket_base(root, job_id),
         "loads": context["memory_files"],
         "validators": _loop_validators(root, job_id),
     }
@@ -503,6 +539,8 @@ def render(findings: list[Finding], plan: dict[str, Any]) -> str:
     """The report ``dmx check`` prints."""
     lines = ["Setup", *(f"  {finding.line()}" for finding in findings), ""]
     lines.append(f"This branch ({plan['branch'] or 'detached HEAD'})")
+    if plan.get("base") and plan["base"] != plan["branch"]:
+        lines.append(f"  Base:       {plan['base']}")
     if plan["components"]:
         shown = ", ".join(f"{cid} ({reason})" for cid, reason in plan["components"])
         lines.append(f"  Components: {shown}")

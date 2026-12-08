@@ -9,6 +9,9 @@ arguments:
   - name: prerelease
     description: "Mark this release as a pre-release on GitHub. Defaults to false."
     required: false
+  - name: source
+    description: "Integration branch the release came from: branch_base or a branch matching branch_base_alternates, such as release/2.4. Defaults to the current branch when it is one, else branch_base."
+    required: false
 ---
 
 You are creating the official GitHub release. Follow every step in order. This action is irreversible — verify with the user before tagging.
@@ -16,7 +19,8 @@ You are creating the official GitHub release. Follow every step in order. This a
 ## Step 1 — Load project configuration
 
 Read `.dmx/config.md`, or reuse it if you already have it this session. Extract:
-- `branch_base` → integration branch
+- `branch_base` → integration branch (the fallback `source`)
+- `branch_base_alternates` → other integration branches, as names or glob patterns (often absent)
 - `production_branch` → production branch (tag and release target)
 - `owner`, `repo` → GitHub coordinates
 
@@ -44,15 +48,17 @@ If it does not match, stop: "Version `{{version}}` does not follow the expected 
 
 If `{{prerelease}}` was not provided, use `false`.
 
+Store `source`: `{{source}}` when provided; else the current branch (`git branch --show-current`) when it is `branch_base` or matches a `branch_base_alternates` entry; else `branch_base`. It is only used to check that production has everything from it.
+
 ## Step 4 — Verify production has absorbed integration
 
 Run:
 ```
 git fetch origin
-git log origin/{config.production_branch}..origin/{config.branch_base} --oneline
+git log origin/{config.production_branch}..origin/{source} --oneline
 ```
 
-If this returns commits, warn: "{config.branch_base} is still ahead of {config.production_branch} — the release-merge PR may not have been merged yet. Are you sure you want to proceed?"
+If this returns commits, warn: "{source} is still ahead of {config.production_branch} — the release-merge PR may not have been merged yet. Are you sure you want to proceed?"
 
 Ask the user to confirm with Y/N before continuing. If they say N or do not confirm, stop.
 

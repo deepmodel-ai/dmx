@@ -17,6 +17,7 @@ from fastmcp import (
     FastMCP,  # noqa: TCH002 — needed at runtime for FastMCP annotation resolution
 )
 
+from dmx.branch_roles import ticket_base
 from dmx.component_config import component_skill_catalog, parse_validator_entry
 from dmx.component_tests import component_test
 from dmx.components import ComponentSet, has_components, load_components
@@ -101,9 +102,13 @@ def editable_memory(root: Path) -> list[str]:
     """
     if not has_components(root):
         return [REPO_WIDE]
-    owners, _repo_wide = load_components(root).components_for(changed_files(root))
+    base = ticket_base(root)
+    owners, _repo_wide = load_components(root).components_for(changed_files(root, base=base))
     editable = [owner.id for owner in owners]
-    if any(path.startswith(_REPO_WIDE_SETUP) for path in changed_files(root, include_dmx=True)):
+    if any(
+        path.startswith(_REPO_WIDE_SETUP)
+        for path in changed_files(root, include_dmx=True, base=base)
+    ):
         editable.append(REPO_WIDE)
     return editable
 
@@ -207,6 +212,7 @@ def build_context(
     )
     return {
         "job_id": job_id,
+        "base_branch": ticket_base(root, job_id),
         "has_components": with_components,
         "components_line": found.line() if with_components else None,
         "components": [
@@ -268,7 +274,9 @@ def register_context_tools(app: FastMCP) -> None:
             workspace_root: Repo root path override. Auto-detected if omitted.
 
         Returns:
-            ``job_id``, ``has_components``, ``components_line``,
+            ``job_id``, ``base_branch`` (the branch the ticket is cut from
+            and merges into: ``base`` in its spec, else ``branch_base``),
+            ``has_components``, ``components_line``,
             ``components`` (each with ``id``, ``reason``, ``folder``,
             ``description`` and ``depends_on``), ``unknown_components``,
             ``skipped_components``, ``repo_wide_files``, ``memory_files``,

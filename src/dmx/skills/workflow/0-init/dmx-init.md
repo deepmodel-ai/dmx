@@ -10,7 +10,7 @@ You are setting up the AI SDLC framework for this project. Follow every step in 
 
 Check whether `.dmx/config.md` exists.
 
-If it does, read the existing file and record any values already set for `branch_base` and `production_branch`. Tell the developer: "Existing config found — re-running will update it. Memory bank files with content will not be overwritten. Existing `production_branch` will be kept." Then proceed.
+If it does, read the existing file and record any values already set for `branch_base`, `branch_base_alternates` and `production_branch`. Tell the developer: "Existing config found — re-running will update it. Memory bank files with content will not be overwritten. Existing `production_branch` and `branch_base_alternates` will be kept." Then proceed.
 
 If it does not, this is a fresh init. Proceed.
 
@@ -82,6 +82,12 @@ Confirm branch roles:
 Correct? (y / enter corrections — integration: {branch}, production: {branch})
 ```
 Wait. If they provide corrections, update `branch_base` and/or `production_branch` accordingly.
+
+**Alternate bases (`branch_base_alternates`)** — other branches that tickets also start from and merge into, such as gitflow's `release/*` branches. Skip this if Step 1 recorded `branch_base_alternates`. If two or more branches on `origin` share a prefix such as `release-`, `release/` or `rel-`, ask once:
+```
+Do tickets also start from the {prefix}* branches and merge back into them? (y / n)
+```
+On `y`, set `branch_base_alternates` to `["{prefix}*"]`. Otherwise leave it out. A ticket's base is then the branch it was started from: `branch_base` or a match.
 
 Scan the project root for tech stack signals:
 - `package.json` → read `name`, `description`, `dependencies` for framework hints
@@ -239,7 +245,7 @@ If `setup_ide_rules` returns an empty `files` list (e.g. unsupported IDE), note 
 
 Create `.dmx/` if it does not exist.
 
-If `.dmx/config.md` already exists and contains `production_branch:`, keep the existing value — do not overwrite it. Write or update all other fields from this init run.
+If `.dmx/config.md` already exists and contains `production_branch:` or `branch_base_alternates:`, keep those values — do not overwrite them. Write or update all other fields from this init run.
 
 When a skill reads config and `production_branch` is absent: auto-detect only when unambiguous (sole `master` or sole `main` in the repo); if both exist, stop and ask the user to set config or re-run `/dmx/init` — do not guess.
 
@@ -261,6 +267,7 @@ workflow:     {workflow}
 
 ticketing:           {ticketing}
 branch_base:         {branch_base}         # integration — feature PRs merge here
+branch_base_alternates:       {branch_base_alternates}       # other branches tickets start from and merge into
 production_branch:   {production_branch}   # production — releases, hotfixes, tags
 
 ## GitHub
@@ -269,6 +276,8 @@ owner:          {owner}
 repo:           {repo}
 github_access:  {github_access}   # mcp (GitHub MCP server) or gh (gh CLI)
 ```
+
+Leave out the `branch_base_alternates` line when it is not set. Quote its patterns, as in `["release/*"]`.
 
 Append only the relevant provider section:
 
@@ -402,6 +411,7 @@ Setup complete.
   Workflow:            {workflow}
   Ticketing:           {ticketing}
   Integration branch:  {branch_base}
+{if branch_base_alternates is set}  Also tickets from:   {branch_base_alternates}
   Production branch:   {production_branch}
 
   Memory bank:

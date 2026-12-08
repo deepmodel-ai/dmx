@@ -46,3 +46,17 @@ def test_commit_type_comes_from_what_changed() -> None:
     assert step.index("look at what is staged first") < step.index("`feature-` → `feat`")
     assert "or docs (`*.md`, `docs/`) → `docs`" in step
     assert "only `.dmx/jobs/` loop state (`*.json`) → `chore`" in step
+
+
+def test_every_bundled_skill_loads() -> None:
+    """A skill whose frontmatter doesn't parse is skipped with only a warning.
+
+    An unquoted ``description`` containing ``": "`` is enough to drop a skill
+    from every IDE without anything failing (GH-168 nearly shipped one).
+    """
+    from dmx.catalog import load_skills
+
+    files = sorted(SKILLS.rglob("*.md"))
+    loaded = load_skills(SKILLS)
+
+    assert len(loaded) == len(files)

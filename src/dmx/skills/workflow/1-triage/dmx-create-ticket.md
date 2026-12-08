@@ -23,12 +23,27 @@ You are starting a new piece of work. Follow every step in order.
 Read `.dmx/config.md`, or reuse it if you already have it this session. Extract:
 - `ticketing` → `none` | `jira` | `github-issues`
 - `workflow` → `freestyle` | `sdlc`
-- `branch_base` → integration branch (feature PR target)
+- `branch_base` → integration branch (the default base: tickets are cut from it and their PRs target it)
+- `branch_base_alternates` → other branches tickets may start from, as names or glob patterns such as `release/*` (often absent)
 - `production_branch` → production branch (when set in config; used in behind-production guard)
 - `atlassian_domain`, `cloud_id`, `project_key` → Jira coordinates (only when ticketing is `jira`)
 - `owner`, `repo` → GitHub coordinates
 
 If it doesn't exist, stop: "Project configuration not found. Run /dmx/init to set up this project."
+
+## Step 1b — Choose the ticket's base
+
+The base is the branch this ticket is cut from and its PR targets.
+
+- If the loop runtime instruction that invoked this skill names a `Base branch:`, that is `base`.
+- Otherwise run `git rev-parse --abbrev-ref HEAD`. If the current branch is `branch_base`, or matches a `branch_base_alternates` entry (`*` matches any characters), `base` is the current branch. Otherwise `base` is `branch_base`.
+
+If `base` is not `branch_base` and the request doesn't already say the work belongs on `{base}` (by naming that branch or what it's for, such as its release), say so and wait before creating anything:
+```
+This ticket will be cut from `{base}`, and its PR will target `{base}` rather than `{config.branch_base}`.
+Continue? (y / n)
+```
+On `n`, stop: "Check out the branch this work belongs on (`git checkout {config.branch_base}` for general work), then run this again."
 
 ## Step 2 — Verify the repo has at least one commit
 
@@ -39,7 +54,7 @@ git rev-parse --verify --quiet HEAD
 
 If this fails (non-zero exit, no output — an unborn `HEAD`, meaning zero commits exist yet), stop before creating anything:
 ```
-This repository has no commits yet. Creating a ticket branches from `{config.branch_base}`
+This repository has no commits yet. Creating a ticket branches from `{base}`
 on GitHub, which requires at least one commit to exist first.
 
 Commit something first, e.g. the files /dmx/init just wrote:
@@ -173,7 +188,7 @@ Call `create_branch` on `user-github`:
 owner:       {config.owner}
 repo:        {config.repo}
 branch:      {branch_name}
-from_branch: {config.branch_base}
+from_branch: {base}
 ```
 
 If the branch already exists, stop: "Branch `{branch_name}` already exists on origin."
@@ -194,6 +209,7 @@ Write the ticket's `spec.md` in its job folder: the `Ticket files:` path in the 
 ---
 ticket: {ticket_ref or ""}
 branch: {branch_name}
+base: {base}
 summary: {summary}
 ticketing: {ticketing}
 components: [{component ids}]
@@ -204,6 +220,7 @@ components: [{component ids}]
 **Ticket:** {ticket link or "(no ticketing system)"}
 **Type:** {branch_type}
 **Branch:** {branch_name}
+**Base:** {base}
 
 ---
 
@@ -271,7 +288,7 @@ labels:       ["in-progress"]
 ```
 {if ticketing ≠ none} Ticket: {ticket_ref} — {summary}
 {if ticketing ≠ none} URL:    {ticket_url}
-Branch: {branch_name}
+Branch: {branch_name} (from {base})
 Spec:   .dmx/jobs/{job_id}/spec.md
 ```
 
@@ -286,5 +303,5 @@ Spec is pre-filled with project context. Review it:
 
 - Do not create a ticket with a summary longer than 80 characters. Shorten it first.
 - If ticket creation fails (API error), stop before creating the branch. Surface the full error.
-- If `branch_base` in config appears far behind `{config.production_branch}`, warn: "Base branch may be behind the production branch — consider syncing before branching."
-- Never use for hotfixes. If `{{task}}` contains "hotfix" or "production incident", stop: "Use /dmx/hotfix for production incidents."
+- If `base` is `branch_base` and appears far behind `{config.production_branch}`, warn: "Base branch may be behind the production branch — consider syncing before branching."
+- Never use for hotfixes to `production_branch`. If `base` is `branch_base` and `{{task}}` contains "hotfix" or "production incident", stop: "Use /dmx/hotfix for production incidents." A fix started from another base, such as a release branch, is an ordinary ticket.

@@ -16,7 +16,8 @@ You are formalising work that has already been started. The developer has uncomm
 
 Read `.dmx/config.md`, or reuse it if you already have it this session. Extract:
 - `ticketing` → `none` | `jira` | `github-issues`
-- `branch_base` → integration branch
+- `branch_base` → integration branch (the default base: tickets are cut from it and their PRs target it)
+- `branch_base_alternates` → other branches tickets may start from, as names or glob patterns such as `release/*` (often absent)
 - `production_branch` → production branch (when set in config)
 - `cloud_id`, `project_key` → Jira coordinates (only when ticketing is `jira`)
 - `atlassian_domain` → Jira domain (only when ticketing is `jira`)
@@ -49,7 +50,7 @@ Record `original_branch` from `git branch --show-current`.
 
 Classify `original_branch`:
 
-**Protected branch** (`master`, `main`, `staging`, `development`, or `{config.branch_base}` or `{config.production_branch}` when set in config):
+**Protected branch** (`master`, `main`, `staging`, `development`, `{config.branch_base}`, a branch matching a `branch_base_alternates` entry, or `{config.production_branch}` when set in config):
 The developer is working directly on a protected branch. Changes must be moved to a new branch.
 Set `needs_stash = true`.
 
@@ -58,6 +59,8 @@ The developer is on an ad-hoc branch. A properly named branch will be created fr
 Set `needs_stash = true`.
 
 In all cases, `needs_stash = true` — changes will be stashed, a new branch created, and the stash re-applied.
+
+**Base.** If `original_branch` is `branch_base` or matches a `branch_base_alternates` entry (`*` matches any characters), `base` is `original_branch`: the new branch is cut from it and its PR targets it. Otherwise `base` is `branch_base`.
 
 ## Step 5 — Analyse the changes
 
@@ -156,7 +159,7 @@ Call `create_branch` on `user-github`:
 owner:       {config.owner}
 repo:        {config.repo}
 branch:      {branch_name from Step 8}
-from_branch: {config.branch_base}
+from_branch: {base}
 ```
 
 Run:
@@ -178,6 +181,7 @@ Write the ticket's `spec.md` in its job folder: the `Ticket files:` path in the 
 ---
 ticket: {ticket_ref or ""}
 branch: {branch_name}
+base: {base}
 summary: {summary}
 ticketing: {ticketing}
 components: [{component ids}]
@@ -249,7 +253,7 @@ Call `update_issue` to add label `in-progress`.
 Ticket derived from uncommitted changes.
 
 {if ticketing ≠ none} Ticket: {ticket_ref} — {summary}
-Branch:  {branch_name}  (created from {branch_base})
+Branch:  {branch_name}  (created from {base})
 Stash:   applied successfully
 Spec:    .dmx/jobs/{job_id}/spec.md
 

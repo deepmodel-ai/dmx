@@ -10,9 +10,10 @@ Tool contracts
 ``run_loop(name)``
     - Reads ``.dmx/loops/{name}.yaml`` (app repo first, bundled fallback).
     - If the loop declares ``require_branch: base``, rejects starting it
-      from any branch other than the configured integration branch, and
-      generates a temporary job id instead of resolving one — see
-      ``_start_loop`` for why.
+      from any branch a ticket can't start from (``branch_base`` or a
+      ``branch_base_alternates`` match, GH-168), tells the first skill which branch
+      that is, and generates a temporary job id instead of resolving one —
+      see ``_start_loop`` for why.
     - Otherwise generates job_id (ticket ID or branch) and task_id (UUID4).
     - Writes initial state to ``.dmx/jobs/{job_id}/{name}-{task_id}.json``.
     - Returns: instruction to run the first skill, then call ``loop_advance``.
@@ -72,6 +73,12 @@ from fastmcp import (
     FastMCP,  # noqa: TCH002 — needed at runtime for FastMCP annotation resolution
 )
 
+from dmx.branch_roles import (
+    allowed_bases_text,
+    base_alternates,
+    is_allowed_base,
+    is_protected_branch,
+)
 from dmx.component_config import (
     component_dirs,
     component_skill_catalog,
@@ -541,23 +548,14 @@ def _read_branch_base(workspace_root: Path) -> str | None:
 
 
 def _on_protected_branch(root: Path) -> bool:
-    """True when HEAD is ``branch_base`` or ``production_branch``.
+    """True when HEAD is a branch tickets start from, or ``production_branch``.
 
-    Those branches receive loop state through a merged PR. A direct commit
-    here would land the run's bookkeeping without review.
+    That is ``branch_base``, any ``branch_base_alternates`` match (GH-168) and
+    ``production_branch``. Those branches receive loop state through a
+    merged PR. A direct commit here would land the run's bookkeeping
+    without review.
     """
-    branch = current_branch(root)
-    if not branch:
-        return False
-    protected = {
-        value
-        for value in (
-            _read_config_value(root, "branch_base"),
-            _read_config_value(root, "production_branch"),
-        )
-        if value
-    }
-    return branch in protected
+    return is_protected_branch(root, current_branch(root))
 
 
 def _repo_has_no_commits(root: Path) -> bool:
@@ -622,12 +620,24 @@ def _branch_guard_error(root: Path, config: LoopConfig) -> str | None:
             f"Cannot start the `{config.name}` loop: could not determine the current git "
             f"branch. Make sure you're in a git repository checked out to `{branch_base}`."
         )
-    if branch != branch_base:
-        return (
+    if not is_allowed_base(root, branch):
+        refusal = (
             f"Cannot start the `{config.name}` loop from `{branch}` — it must be started "
-            f"from `{branch_base}` (the configured integration branch), since this loop "
-            "establishes a new ticket and branch. Switch back with "
-            f"`git checkout {branch_base}` and run `run_loop` again."
+            f"from {allowed_bases_text(root)}, since this loop establishes a new ticket "
+            "and branch, and the branch you start from is the one the ticket is cut from "
+            "and merges into."
+        )
+        if base_alternates(root):
+            # Several branches qualify, and which one the work belongs on is the
+            # developer's call, not the agent's (eval run 7).
+            return (
+                f"{refusal} Ask the developer which of these the work belongs on, and "
+                "don't switch branches until they answer. Then check that branch out and "
+                "run `run_loop` again."
+            )
+        return (
+            f"{refusal} Check out `{branch_base}` (`git checkout {branch_base}`) and run "
+            "`run_loop` again."
         )
     return None
 
@@ -1072,6 +1082,7 @@ def _skill_instruction(
     task_id: str,
     description: str | None = None,
     fetched_before: bool = False,
+    base: str | None = None,
 ) -> str:
     """Return the agent instruction for running a single skill.
 
@@ -1082,8 +1093,17 @@ def _skill_instruction(
     ``fetched_before`` is set from the second round of a ``repeat_until`` loop
     on: the agent already has the skill, so it reuses it instead of fetching
     the same text every phase (GH-158).
+
+    ``base`` is set when a loop that starts a new ticket (``spec``) begins:
+    the branch it started from, which the ticket is cut from and merges
+    into (GH-168).
     """
     short_task = task_id[:8]
+    base_line = (
+        f"Base branch: `{base}` (the branch this ticket is cut from and its PR targets).\n"
+        if base
+        else ""
+    )
     desc_block = (
         f"\nContext for this skill: {description.strip().splitlines()[0]}\n"
         if description and index == 0
@@ -1102,7 +1122,8 @@ def _skill_instruction(
         f"Next skill: `{skill_name}` (Loop: {loop_name} | Skill {index + 1}/{total}) | "
         f"Job: `{job_id}` | Task: `{short_task}`{desc_block}\n"
         f"Ticket files: `.dmx/jobs/{job_id}/{SPEC_FILE}`, `{TASKS_FILE}`, "
-        f"`{ACTIVE_CONTEXT_FILE}` (in that folder).\n\n"
+        f"`{ACTIVE_CONTEXT_FILE}` (in that folder).\n"
+        f"{base_line}\n"
         f"{fetch}\n\n"
         f"REQUIRED: When the skill finishes, you MUST immediately call the "
         f"`loop_advance` MCP tool with `skill`=`{skill_name}` and, as the `output` "
@@ -1585,7 +1606,14 @@ def _start_loop(
 
     first_skill = config.skills[0]
     instruction = _skill_instruction(
-        first_skill, name, 0, len(config.skills), job_id, task_id, description
+        first_skill,
+        name,
+        0,
+        len(config.skills),
+        job_id,
+        task_id,
+        description,
+        base=current_branch(root) if config.require_branch is not None else None,
     )
 
     memory_context = read_memory_context(root, job_id)
@@ -1646,8 +1674,9 @@ def _commit_dmx_state(root: Path, message: str) -> str | None:
     """
     if _on_protected_branch(root):
         return (
-            "⚠️ Did not commit `.dmx/` state because the current branch is the integration "
-            "or production branch. Loop state stays local."
+            "⚠️ Did not commit `.dmx/` state because the current branch is protected (the "
+            "integration branch, a base branch or the production branch). Loop state stays "
+            "local."
         )
     try:
         status = subprocess.run(

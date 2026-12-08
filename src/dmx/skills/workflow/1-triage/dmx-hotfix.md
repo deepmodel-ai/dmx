@@ -115,6 +115,7 @@ Write the ticket's `spec.md` in its job folder: the `Ticket files:` path in the 
 ---
 ticket: {ticket_ref or ""}
 branch: {branch_name}
+base: {production_branch}
 summary: {summary}
 ticketing: {ticketing}
 type: hotfix

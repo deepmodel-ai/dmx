@@ -56,8 +56,9 @@ def register_sync_tools(app: FastMCP) -> None:
         own ``loops``/``skills``/``validators`` and every declared source (in
         declared-order precedence) and surfaces them as warnings.
 
-        Blocked from running on the repo's configured ``branch_base`` — the
-        lock goes through a reviewed PR.
+        Blocked from running on a protected branch (``branch_base``, a
+        ``branch_base_alternates`` match or ``production_branch``) — the lock goes
+        through a reviewed PR.
 
         With *component*, updates that component's own sources instead:
         ``.dmx/components/<id>/shared-sources.yaml`` and its lock (GH-90).

@@ -17,6 +17,7 @@ You are generating a development status report. Follow every step in order.
 Read `.dmx/config.md`, or reuse it if you already have it this session. Extract:
 - `ticketing` → `none` | `jira` | `github-issues`
 - `branch_base` → integration branch (default diff base for feature work)
+- `branch_base_alternates` → other branches tickets may start from, as names or glob patterns (often absent)
 - `production_branch` → production branch (hotfixes, releases, tags)
 - `owner`, `repo` → GitHub coordinates (fall back to parsing `git remote get-url origin`)
 - `cloud_id`, `project_key` → Jira coordinates (only needed when ticketing is `jira`)
@@ -125,8 +126,8 @@ Current branch: {branch}
 ---
 
 ## Local Branch Summary
-{if current branch is not a protected branch (`master`, `main`, `staging`, `development`, `{config.branch_base}`, or `{config.production_branch}`):}
-Commits ahead of {config.branch_base}: {count from `git log origin/{config.branch_base}..HEAD --oneline | wc -l`}
+{if current branch is not a protected branch (`master`, `main`, `staging`, `development`, `{config.branch_base}`, a branch matching a `branch_base_alternates` entry, or `{config.production_branch}`):}
+Commits ahead of {base}: {count from `git log origin/{base}..HEAD --oneline | wc -l`, where `base` is the `base` in the ticket's `spec.md` frontmatter, else `branch_base`}
 Integration branch: {config.branch_base}
 Production branch:  {config.production_branch or "(not set — re-run /dmx/init)"}
 ```

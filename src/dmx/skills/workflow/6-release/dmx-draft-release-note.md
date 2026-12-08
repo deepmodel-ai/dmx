@@ -1,13 +1,16 @@
 ---
 name: draft-release-note
 title: Draft Release Note
-description: Generate structured release notes by diffing merged PRs and commits between the last published release and the current HEAD of the integration branch. Enriches entries with ticket data from Jira, GitHub Issues, or PR titles alone.
+description: Generate structured release notes by diffing merged PRs and commits between the last published release and the current HEAD of the integration branch being released (the `source` given, or the current branch). Enriches entries with ticket data from Jira, GitHub Issues, or PR titles alone.
 arguments:
   - name: version
     description: Version number for this release, e.g. v0.14.0.
     required: true
   - name: since
     description: "Override the baseline tag to diff from. If omitted, the most recent git tag is used."
+    required: false
+  - name: source
+    description: "Integration branch the release comes from: branch_base or a branch matching branch_base_alternates, such as release/2.4. Defaults to the current branch when it is one."
     required: false
 ---
 
@@ -19,12 +22,20 @@ You are drafting release notes for version `{{version}}`. Output only the final 
 
 Read `.dmx/config.md`, or reuse it if you already have it this session. Extract:
 - `ticketing` → `none` | `jira` | `github-issues`
-- `branch_base` → integration branch (release notes diff from here)
+- `branch_base` → integration branch
+- `branch_base_alternates` → other integration branches, as names or glob patterns (often absent)
 - `production_branch` → production branch (when set in config)
 - `cloud_id`, `project_key` → Jira coordinates (only needed when ticketing is `jira`)
 - `owner`, `repo` → GitHub coordinates
 
 If it doesn't exist, stop: "Project configuration not found. Run /dmx/init to set up this project."
+
+Store `source`, the integration branch this release comes from. An integration branch is `branch_base` or a branch matching a `branch_base_alternates` entry (`*` matches any characters).
+- If `{{source}}` was provided, use it. If it isn't an integration branch, stop: "`{{source}}` isn't an integration branch. Use `{config.branch_base}` or a branch matching `branch_base_alternates`."
+- Otherwise, if the current branch (`git branch --show-current`) is an integration branch, use it.
+- Otherwise ask: "You're on `{current branch}`, which isn't an integration branch. Which branch should this release come from?" and wait.
+
+The notes are committed to the current branch, so they only reach the release PR when that branch is `source`. If the current branch isn't `source`, stop: "Release notes for `{source}` go on `{source}`. Check out `{source}` (`git checkout {source} && git pull`) and run this again."
 
 ## Step 2 — Resolve the baseline tag
 
@@ -33,7 +44,7 @@ If `{{since}}` was provided, use it.
 If not:
 ```
 git fetch --tags origin
-git describe --tags --abbrev=0 origin/{config.branch_base}
+git describe --tags --abbrev=0 origin/{source}
 ```
 
 If no tags exist, use the initial commit SHA. Note `(initial release)` in output.
@@ -47,7 +58,7 @@ Call `list_pull_requests` on `user-github`:
 owner:     {config.owner}
 repo:      {config.repo}
 state:     closed
-base:      {config.branch_base}
+base:      {source}
 per_page:  100
 ```
 
@@ -55,7 +66,7 @@ Filter to `merged_at` not null.
 
 Cross-reference with:
 ```
-git log {since_ref}..origin/{config.branch_base} --oneline --merges
+git log {since_ref}..origin/{source} --oneline --merges
 ```
 to identify which PRs fall within the release range.
 
@@ -94,7 +105,7 @@ Use PR titles directly as the entry text. Skip ticket enrichment.
 ## Step 6 — Supplement with git log
 
 ```
-git log {since_ref}..origin/{config.branch_base} --oneline --no-merges
+git log {since_ref}..origin/{source} --oneline --no-merges
 ```
 
 Collect commits not corresponding to a PR. Include as `Chores`.
@@ -209,7 +220,7 @@ Write the assembled release notes to `.dmx/releases/{{version}}.md`.
 
 ## Step 11 — Commit and push the release notes
 
-`/dmx/release-merge` opens a real GitHub pull request from `{config.branch_base}` — which only
+`/dmx/release-merge` opens a real GitHub pull request from `{source}` — which only
 reflects what's actually pushed to origin. Leaving this file uncommitted means it silently
 never makes it into that PR's diff.
 
@@ -238,11 +249,11 @@ Output:
 ```
 Release notes drafted: .dmx/releases/{{version}}.md
 {N} changes across {categories list}.
-{if committed in Step 11} Committed and pushed to {config.branch_base}.
+{if committed in Step 11} Committed and pushed to {source}.
 {else} Already committed from a previous run — nothing new to push.
 
 Review and edit the file, then:
-  - Run /dmx/release-merge version:{{version}} to open the {config.branch_base} → {config.production_branch} PR.
+  - Run /dmx/release-merge version:{{version}} source:{source} to open the {source} → {config.production_branch} PR.
 ```
 
 ## Guards

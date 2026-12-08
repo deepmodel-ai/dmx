@@ -7,7 +7,7 @@ arguments:
     description: PR body markdown. If omitted, dmx-draft-pr-description is called automatically.
     required: false
   - name: base
-    description: Target branch. Defaults to branch_base for features; auto-detects production_branch for hotfixes. Explicit value always wins.
+    description: Target branch. Defaults to the ticket's base (base in spec.md, else branch_base); auto-detects production_branch for hotfixes. Explicit value always wins.
     required: false
   - name: draft
     description: "Set to true to open the PR as a draft. Defaults to false."
@@ -26,7 +26,7 @@ You are opening a GitHub pull request. Follow every step in order.
 
 Read `.dmx/config.md`, or reuse it if you already have it this session. Extract:
 - `ticketing` → `none` | `jira` | `github-issues`
-- `branch_base` → integration branch (default target for feature PRs)
+- `branch_base` → integration branch (target for feature PRs whose spec has no `base`)
 - `production_branch` → production branch (hotfix PR target)
 - `cloud_id`, `project_key` → Jira coordinates (only needed when ticketing is `jira`)
 - `owner`, `repo` → GitHub coordinates (fall back to parsing `git remote get-url origin`)
@@ -42,6 +42,7 @@ Run `git branch --show-current` and store as `current_branch`.
 **Resolve `base`:**
 
 - If `{{base}}` was provided, use it — do not override an explicit argument.
+- Else if spec frontmatter has `base`, use it: the branch the ticket was cut from.
 - Else if spec frontmatter `type` is `hotfix`, or `spec.md` contains `**Type:** hotfix`, or `current_branch` starts with `hotfix-`:
   - Resolve `production_branch` (see below) and use it as `base`.
 - Else use `{config.branch_base}`.

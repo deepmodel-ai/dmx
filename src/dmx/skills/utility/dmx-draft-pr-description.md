@@ -4,7 +4,7 @@ title: Draft PR Description
 description: Generate the pull request body from the current branch's commits, diff, and ticket. Outputs ready-to-use markdown following the standard PR template. Called automatically by create-pr, but available standalone to preview before opening a PR.
 arguments:
   - name: base
-    description: Base branch to diff against. Defaults to branch_base from config.
+    description: Base branch to diff against. Defaults to the ticket's base (base in spec.md, else branch_base).
     required: false
 ---
 
@@ -68,7 +68,7 @@ Check for a PR template in the workspace root (try each path, use the first that
 
 Read `.dmx/config.md`, or reuse it if you already have it this session. Extract:
 - `ticketing` → `none` | `jira` | `github-issues`
-- `branch_base` → integration branch (default diff base)
+- `branch_base` → integration branch (diff base when the spec has no `base`)
 - `atlassian_domain`, `cloud_id` → Jira coordinates (only when ticketing is `jira`)
 - `owner`, `repo` → GitHub coordinates
 
@@ -76,7 +76,7 @@ If it doesn't exist, stop: "Project configuration not found. Run /dmx/init to se
 
 ## Step 3 — Resolve defaults
 
-- If `{{base}}` was not provided, use `{config.branch_base}`.
+- If `{{base}}` was not provided, use `base` from the ticket's `spec.md` frontmatter, else `{config.branch_base}`.
 
 ## Step 4 — Detect the ticket reference and read spec/tasks
 
