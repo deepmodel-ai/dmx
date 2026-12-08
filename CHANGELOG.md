@@ -19,6 +19,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - **A ticket ID.** A job folder gets `ticket.json` with a `ticket_uuid` when its first run starts. It moves with the folder when a pending job gets its real name.
   - **Validators can say a failure wasn't about the code.** A check may carry `"error": true`: a timeout, a missing tool or command, a crash, or a stale input. When every failed required check has it, the pause is a `validator_error`. The runner sets it when a validator can't run, `run_tests` sets it for a missing test command, a missing tool, a timeout or no tests collected, and `spec_adherence` for a missing or stale report. A required check that isn't reported counts as an error too.
 
+- **(GH-174)** `dmx report` compares PRs that used dmx with those that didn't, using the same method for both, before and after a repo adopted dmx. It writes a self-contained HTML page and a CSV to `.dmx/reports/`, a folder that ignores itself, and sends nothing anywhere.
+  - **Per PR merged into an integration branch:** review time (opened to merged), size (lines and files outside `.dmx/`, XS to XL), whether it was reverted, and whether it used dmx. A PR used dmx when it added or changed a `.dmx/jobs/` folder with a `spec.md`, so a PR that only prunes job folders doesn't count.
+  - **Comparisons:** review time by size bucket, in months that had both kinds of PR; PRs per month with the share that used dmx; before and after the first PR that used dmx; and the adoption rate.
+  - **Not counted:** direct commits, bot authors, merges between integration, release and production branches, and PR numbers GitHub doesn't know in this repo, such as ones from before a fork.
+  - **Statistics:** p50 and p85 with N. Below N = 20 the p85 is left out and the values are listed, and sparse size buckets are merged into wider ones. The page says the comparison supports "consistent with", not "caused by". Cycle time from the first commit is left out, because dmx commits later in a ticket than most workflows.
+  - **Data:** git history of `branch_base` and every branch matching `branch_base_alternates`, and each PR's open and merge times from GitHub through `gh`. Without `gh`, it reports what git alone shows and says so.
+  - **Options:** `--since`, `--until` (fixed for reproducible output), `--out` and `--csv`.
+
 ### Changed
 
 - **(GH-173)** `validate` leaves loop state under `.dmx/jobs/` out of the diff it reviews, using `':(top,exclude).dmx/jobs/**/*.json'`, which also works from a monorepo subfolder. Run files committed during a ticket were part of the reviewed diff and cost tokens for nothing.
