@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import click
 
@@ -279,6 +280,84 @@ def prune_jobs(*, older_than_days: int, dry_run: bool, workspace_root: Path | No
         click.echo("Kept:")
         for job, reason in plan.kept:
             click.echo(f"  {job}: {reason}")
+
+
+def _parse_date(_ctx: click.Context, _param: click.Parameter, value: str | None) -> Any:
+    if value is None:
+        return None
+    from datetime import UTC, datetime
+
+    try:
+        day = datetime.strptime(value, "%Y-%m-%d")
+    except ValueError as exc:
+        raise click.BadParameter(f"{value!r} is not a date like 2026-06-30.") from exc
+    return day.replace(tzinfo=UTC)
+
+
+@main.command(name="report")
+@click.option(
+    "--since",
+    callback=_parse_date,
+    help="Start date, YYYY-MM-DD (default: 180 days before --until).",
+)
+@click.option(
+    "--until",
+    callback=_parse_date,
+    help="End date, YYYY-MM-DD, inclusive (default: now). Fix it for reproducible output.",
+)
+@click.option(
+    "--out",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Where to write the HTML (default: .dmx/reports/dmx-report-<date>.html).",
+)
+@click.option(
+    "--csv",
+    "csv_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Where to write the CSV (default: next to the HTML in .dmx/reports/).",
+)
+@click.option(
+    "--workspace-root",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=None,
+    help="A folder in the repo (default: the current directory). Its .dmx/ is found from there.",
+)
+def report(
+    *,
+    since: Any,
+    until: Any,
+    out: Path | None,
+    csv_path: Path | None,
+    workspace_root: Path | None,
+) -> None:
+    """Compare PRs that used dmx with those that didn't, before and after adoption.
+
+    Reads the integration branches' history, and each PR's open and merge
+    times from GitHub through `gh` when it can. Writes a self-contained HTML
+    report and a CSV. Nothing is sent anywhere.
+    """
+    from datetime import timedelta
+
+    from dmx.report import build_report, write_report
+    from dmx.workspace import find_dmx_root
+
+    root, _skipped = find_dmx_root((workspace_root or Path.cwd()).resolve())
+    end = until + timedelta(days=1) - timedelta(seconds=1) if until else None
+    try:
+        built = build_report(root, since=since, until=end)
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
+    html_path, csv_file = write_report(built, root, out=out, csv_path=csv_path)
+    counted = len(built.prs)
+    click.echo(
+        f"{counted} PR{'' if counted == 1 else 's'} counted, {built.adoption_rate:.0%} used dmx."
+    )
+    if built.github:
+        click.echo(f"No GitHub data: {built.github}. Review times are left out.")
+    click.echo(f"HTML: {html_path}")
+    click.echo(f"CSV:  {csv_file}")
 
 
 @main.command(name="check")

@@ -1,0 +1,469 @@
+"""Merged PRs from git history, with details from GitHub (GH-174).
+
+Each first-parent commit on an integration branch is one merge: a merge
+commit, a squash commit, or a direct push. A merge carries a PR number in
+its subject (``Merge pull request #12 from …`` or ``Title (#12)``); one
+without is a direct commit and isn't counted as a PR.
+
+For each PR this reads:
+
+- **size:** lines and files changed against the first parent, without
+  ``.dmx/``;
+- **uses dmx:** whether it added or changed a ``.dmx/jobs/`` folder that has
+  a ``spec.md``. A PR that only deletes job folders (pruning) doesn't count;
+- **reverted:** whether a later commit on an integration branch says
+  ``This reverts commit <sha>`` for its merge;
+- **excluded:** bot authors, and merges between integration, release and
+  production branches.
+
+``gh`` (signed in, or with ``GH_TOKEN``) adds each PR's open time, merge
+time, head branch and author type in batched GraphQL calls. Without it, the
+report keeps what git alone can tell.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from dmx.branch_roles import base_alternates
+from dmx.report.stats import size_bucket
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
+__all__ = [
+    "GitHubPull",
+    "History",
+    "Merge",
+    "fetch_github_pulls",
+    "read_history",
+]
+
+_GIT_TIMEOUT_SECONDS = 60
+_GH_TIMEOUT_SECONDS = 120
+_GRAPHQL_BATCH = 50
+
+_SQUASH_RE = re.compile(r"\(#(\d+)\)\s*$")
+_MERGE_PR_RE = re.compile(r"^Merge pull request #(\d+)\b")
+_REVERT_RE = re.compile(r"This reverts commit ([0-9a-f]{7,40})")
+_GITHUB_RE = re.compile(r"github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
+
+EXCLUDED_BOT = "bot author"
+EXCLUDED_BRANCH_MERGE = "merge between integration branches"
+EXCLUDED_NO_PR = "direct commit, not a PR"
+EXCLUDED_NOT_FOUND = "PR number not found in this repository"
+
+
+@dataclass(frozen=True)
+class GitHubPull:
+    """What GitHub knows about one PR."""
+
+    number: int
+    created_at: datetime
+    merged_at: datetime | None
+    head_ref: str
+    author_is_bot: bool
+
+
+@dataclass
+class Merge:
+    """One first-parent commit on an integration branch."""
+
+    base: str
+    sha: str
+    committed_at: datetime
+    author: str
+    subject: str
+    pr_number: int | None
+    lines: int
+    files: int
+    uses_dmx: bool
+    second_parent: str | None
+    opened_at: datetime | None = None
+    merged_at: datetime | None = None
+    reverted: bool = False
+    excluded: str | None = None
+
+    @property
+    def size(self) -> str:
+        return size_bucket(self.lines)
+
+    @property
+    def when(self) -> datetime:
+        """When it merged: GitHub's merge time, or the commit time."""
+        return self.merged_at or self.committed_at
+
+    @property
+    def review_hours(self) -> float | None:
+        if self.opened_at is None or self.merged_at is None:
+            return None
+        return max(0.0, (self.merged_at - self.opened_at).total_seconds() / 3600)
+
+
+@dataclass
+class History:
+    """Every merge in the window, and what could and couldn't be read."""
+
+    repo: str | None
+    branches: list[str]
+    merges: list[Merge] = field(default_factory=list)
+    github: str | None = None
+    notes: list[str] = field(default_factory=list)
+
+
+def _git(root: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        timeout=_GIT_TIMEOUT_SECONDS,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {proc.stderr.strip()}")
+    return proc.stdout
+
+
+def _config_value(root: Path, key: str) -> str | None:
+    from dmx.loop_tools import _read_config_value  # noqa: PLC0415, PLC2701
+
+    return _read_config_value(root, key)
+
+
+def _remote_branches(root: Path) -> list[str]:
+    out = _git(root, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin")
+    return [line.removeprefix("origin/") for line in out.splitlines() if "/" in line]
+
+
+def _ref(root: Path, branch: str, remote: set[str]) -> str | None:
+    """``origin/<branch>`` when it exists, else the local branch, else ``None``."""
+    if branch in remote:
+        return f"origin/{branch}"
+    proc = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+        capture_output=True,
+        text=True,
+        timeout=_GIT_TIMEOUT_SECONDS,
+        check=False,
+    )
+    return branch if proc.returncode == 0 else None
+
+
+def _local_branches(root: Path) -> list[str]:
+    out = _git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+    return out.splitlines()
+
+
+def integration_branches(root: Path) -> tuple[list[str], set[str]]:
+    """The integration branches to read, and every branch a back-merge can come from."""
+    base = _config_value(root, "branch_base")
+    known = set(_remote_branches(root)) | set(_local_branches(root))
+    patterns = base_alternates(root)
+    branches = [base] if base else []
+    for name in sorted(known):
+        if name not in branches and any(fnmatch.fnmatchcase(name, p) for p in patterns):
+            branches.append(name)
+    others = set(branches)
+    production = _config_value(root, "production_branch")
+    if production:
+        others.add(production)
+    return branches, others
+
+
+def _repo_from_origin(root: Path) -> tuple[str, str] | None:
+    try:
+        url = _git(root, "remote", "get-url", "origin").strip()
+    except RuntimeError:
+        return None
+    match = _GITHUB_RE.search(url)
+    return (match.group(1), match.group(2)) if match else None
+
+
+def _pr_number(subject: str) -> int | None:
+    for pattern in (_MERGE_PR_RE, _SQUASH_RE):
+        match = pattern.search(subject)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _size(root: Path, parent: str, sha: str, dmx_path: str) -> tuple[int, int]:
+    out = _git(
+        root,
+        "diff",
+        "--numstat",
+        "--no-renames",
+        parent,
+        sha,
+        "--",
+        ":(top)",
+        f":(top,exclude){dmx_path}",
+    )
+    lines = files = 0
+    for row in out.splitlines():
+        added, deleted, _path = (row.split("\t", 2) + ["", ""])[:3]
+        files += 1
+        lines += int(added) if added.isdigit() else 0
+        lines += int(deleted) if deleted.isdigit() else 0
+    return lines, files
+
+
+def _uses_dmx(root: Path, parent: str, sha: str, jobs_path: str) -> bool:
+    """The merge added or changed a ``.dmx/jobs/`` folder that has a ``spec.md``."""
+    changed = _git(
+        root, "diff", "--name-status", "--no-renames", parent, sha, "--", f":(top){jobs_path}"
+    )
+    touched = [
+        row.split("\t", 1)[1]
+        for row in changed.splitlines()
+        if "\t" in row and row.split("\t", 1)[0][:1] in {"A", "M"}
+    ]
+    if not touched:
+        return False
+    tree = _git(root, "ls-tree", "-r", "--name-only", sha, "--", f":(top){jobs_path}")
+    folders = [
+        path.removesuffix("spec.md") for path in tree.splitlines() if path.endswith("/spec.md")
+    ]
+    return any(path.startswith(folder) for path in touched for folder in folders)
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _first_parent_log(
+    root: Path, ref: str, since: datetime, until: datetime
+) -> Iterable[list[str]]:
+    out = _git(
+        root,
+        "log",
+        "--first-parent",
+        "--format=%H%x1f%P%x1f%ct%x1f%an%x1f%s%x1e",
+        f"--since={_iso(since)}",
+        f"--until={_iso(until)}",
+        ref,
+    )
+    for record in out.split("\x1e"):
+        record = record.strip("\n")
+        if record:
+            yield record.split("\x1f")
+
+
+def _reverted_shas(root: Path, refs: list[str], until: datetime) -> list[str]:
+    found: list[str] = []
+    for ref in refs:
+        out = _git(
+            root,
+            "log",
+            "--first-parent",
+            "--grep=This reverts commit",
+            "--format=%B%x1e",
+            f"--until={_iso(until)}",
+            ref,
+        )
+        found.extend(_REVERT_RE.findall(out))
+    return found
+
+
+def _first_parent_shas(root: Path, ref: str) -> set[str]:
+    """Every commit on *ref*'s first-parent line: the commits that are that branch."""
+    return set(_git(root, "rev-list", "--first-parent", ref).split())
+
+
+def _parse_time(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    return datetime.fromisoformat(value)
+
+
+def fetch_github_pulls(
+    owner: str, name: str, numbers: list[int]
+) -> tuple[dict[int, GitHubPull], str | None]:
+    """PR details from GitHub through ``gh``, in batches. Returns the pulls and any problem."""
+    if not numbers:
+        return {}, None
+    if shutil.which("gh") is None:
+        return {}, "`gh` isn't installed"
+    pulls: dict[int, GitHubPull] = {}
+    for start in range(0, len(numbers), _GRAPHQL_BATCH):
+        batch = numbers[start : start + _GRAPHQL_BATCH]
+        fields = "number createdAt mergedAt headRefName author { __typename }"
+        aliases = " ".join(f"p{n}: pullRequest(number: {n}) {{ {fields} }}" for n in batch)
+        query = (
+            "query($owner: String!, $name: String!) "
+            f"{{ repository(owner: $owner, name: $name) {{ {aliases} }} }}"
+        )
+        try:
+            proc = subprocess.run(
+                [
+                    "gh",
+                    "api",
+                    "graphql",
+                    "-f",
+                    f"query={query}",
+                    "-F",
+                    f"owner={owner}",
+                    "-F",
+                    f"name={name}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=_GH_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return pulls, f"`gh` failed: {exc}"
+        try:
+            payload = json.loads(proc.stdout or "{}")
+        except json.JSONDecodeError:
+            payload = {}
+        repository = (payload.get("data") or {}).get("repository") or {}
+        if proc.returncode != 0 and not repository:
+            detail = proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else "no output"
+            return pulls, f"`gh api graphql` failed: {detail}"
+        for node in repository.values():
+            if not isinstance(node, dict) or not isinstance(node.get("number"), int):
+                continue
+            created = _parse_time(node.get("createdAt"))
+            if created is None:
+                continue
+            author = node.get("author") or {}
+            pulls[node["number"]] = GitHubPull(
+                number=node["number"],
+                created_at=created,
+                merged_at=_parse_time(node.get("mergedAt")),
+                head_ref=str(node.get("headRefName") or ""),
+                author_is_bot=author.get("__typename") == "Bot",
+            )
+    return pulls, None
+
+
+def read_history(
+    root: Path,
+    since: datetime,
+    until: datetime,
+    *,
+    fetch_pulls: Callable[[str, str, list[int]], tuple[dict[int, GitHubPull], str | None]]
+    | None = fetch_github_pulls,
+) -> History:
+    """Read every merge into the integration branches between *since* and *until*.
+
+    *root* is the folder that holds ``.dmx/``. *fetch_pulls* reads PR details
+    from GitHub; ``None`` skips GitHub.
+    """
+    top = Path(_git(root, "rev-parse", "--show-toplevel").strip())
+    rel = root.resolve().relative_to(top.resolve()).as_posix()
+    prefix = "" if rel == "." else f"{rel}/"
+    dmx_path = f"{prefix}.dmx"
+    jobs_path = f"{prefix}.dmx/jobs"
+
+    branches, others = integration_branches(root)
+    remote = set(_remote_branches(root))
+    origin = _repo_from_origin(root)
+    history = History(repo="/".join(origin) if origin else None, branches=[])
+    refs: dict[str, str] = {}
+    for branch in branches:
+        ref = _ref(root, branch, remote)
+        if ref is None:
+            history.notes.append(f"`{branch}` has no local or `origin` branch, so it was skipped.")
+            continue
+        refs[branch] = ref
+        history.branches.append(branch)
+    if not refs:
+        history.notes.append("No integration branch found. Set `branch_base` in `.dmx/config.md`.")
+        return history
+    if remote:
+        history.notes.append(
+            "Read from `origin/*` as of the last `git fetch`. Fetch first for the latest merges."
+        )
+
+    # A merge from another integration or production branch brings in a
+    # commit on that branch's own first-parent line. A feature branch merged
+    # earlier is only reachable from it, so it isn't mistaken for one.
+    other_lines = {
+        name: _first_parent_shas(root, ref)
+        for name in others
+        if (ref := _ref(root, name, remote)) is not None
+    }
+    patterns = base_alternates(root)
+
+    def is_branch_line(name: str) -> bool:
+        return name in others or any(fnmatch.fnmatchcase(name, p) for p in patterns)
+
+    seen: set[str] = set()
+    for branch, ref in refs.items():
+        for sha, parents_text, ctime, author, subject in _first_parent_log(root, ref, since, until):
+            if sha in seen:
+                continue
+            seen.add(sha)
+            parents = parents_text.split()
+            if not parents:
+                continue
+            lines, files = _size(root, parents[0], sha, dmx_path)
+            merge = Merge(
+                base=branch,
+                sha=sha,
+                committed_at=datetime.fromtimestamp(int(ctime), UTC),
+                author=author,
+                subject=subject,
+                pr_number=_pr_number(subject),
+                lines=lines,
+                files=files,
+                uses_dmx=_uses_dmx(root, parents[0], sha, jobs_path),
+                second_parent=parents[1] if len(parents) > 1 else None,
+            )
+            if merge.pr_number is None:
+                merge.excluded = EXCLUDED_NO_PR
+            elif author.endswith("[bot]"):
+                merge.excluded = EXCLUDED_BOT
+            elif merge.second_parent and any(
+                name != branch and merge.second_parent in line for name, line in other_lines.items()
+            ):
+                merge.excluded = EXCLUDED_BRANCH_MERGE
+            history.merges.append(merge)
+
+    reverted = _reverted_shas(root, list(refs.values()), until)
+    for merge in history.merges:
+        merge.reverted = any(merge.sha.startswith(short) for short in reverted)
+
+    _add_github(history, origin, is_branch_line, fetch_pulls)
+    history.merges.sort(key=lambda m: (m.when, m.sha))
+    return history
+
+
+def _add_github(
+    history: History,
+    origin: tuple[str, str] | None,
+    is_branch_line: Callable[[str], bool],
+    fetch_pulls: Callable[[str, str, list[int]], tuple[dict[int, GitHubPull], str | None]] | None,
+) -> None:
+    numbers = sorted({m.pr_number for m in history.merges if m.pr_number is not None})
+    if fetch_pulls is None:
+        history.github = "skipped"
+        return
+    if origin is None:
+        history.github = "`origin` isn't a GitHub repository"
+        return
+    pulls, problem = fetch_pulls(origin[0], origin[1], numbers)
+    history.github = problem
+    for merge in history.merges:
+        pull = pulls.get(merge.pr_number) if merge.pr_number is not None else None
+        if pull is None:
+            # Merged before a fork, say, so the number belongs to another repo.
+            if problem is None and merge.excluded is None and merge.pr_number is not None:
+                merge.excluded = EXCLUDED_NOT_FOUND
+            continue
+        merge.opened_at = pull.created_at
+        merge.merged_at = pull.merged_at
+        if merge.excluded is None and pull.author_is_bot:
+            merge.excluded = EXCLUDED_BOT
+        if merge.excluded is None and is_branch_line(pull.head_ref):
+            merge.excluded = EXCLUDED_BRANCH_MERGE
