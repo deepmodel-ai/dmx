@@ -15,6 +15,7 @@ validators:
 on_optional_failure: warn
 failure_handling: pause
 human_gate: true
+segment: build
 on_complete:
   on_success:
     trigger_loop: validate

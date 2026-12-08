@@ -215,9 +215,11 @@ def run(workspace_root: Path, job_id: str) -> dict[str, Any]:
     check_names = ["scope_matches_spec", "edge_cases_addressed", "no_regressions"]
 
     if report is None:
-        # Re-running the skill fixes this, not a code change (GH-115).
+        # Re-running the skill fixes this, not a code change (GH-115). A
+        # missing or stale report is a validator error, not a failed check
+        # (GH-173).
         unread = [
-            {"name": name, "pass": False, "message": error, "reworkable": False}
+            {"name": name, "pass": False, "message": error, "reworkable": False, "error": True}
             for name in check_names
         ]
         return {"pass": False, "message": error, "checks": unread}

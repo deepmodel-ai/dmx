@@ -92,6 +92,19 @@ from dmx.component_config import (
 from dmx.components import has_components
 from dmx.exceptions import AmbiguousActiveRun, WorkspaceRootInvalid
 from dmx.ide.rules_refresh import rules_reminder
+from dmx.loop_history import (
+    DEFAULT_READY_SKILL,
+    REASON_APPROVAL,
+    REASON_ERROR,
+    REASON_FAILED_CHECK,
+    REASON_REWORK_REVIEW,
+    REASON_REWORK_STOPPED,
+    REASON_VALIDATOR_ERROR,
+    ensure_ticket_file,
+    head_sha,
+    note_activity,
+    resolve_segment,
+)
 from dmx.loop_memory import append_session_note, read_memory_context
 from dmx.loop_schema import LoopConfig, RequireBranch, load_loop, load_loops_dir
 from dmx.loop_state import (
@@ -139,6 +152,7 @@ from dmx.rework import (
 )
 from dmx.shared_sources import SharedSourceError, read_shared_sources, source_root
 from dmx.ticket_components import current_job, with_components_line
+from dmx.tools import _extract_client_name
 from dmx.validator_runner import evaluate_validator_results, run_validators
 from dmx.workspace import ide_folder, resolve_workspace_root, with_skipped_dmx_note
 
@@ -678,6 +692,28 @@ def _find_active(root: Path) -> tuple[str, str, str] | None:
         return None
     loop_name, task_id = adopted
     return job_id, loop_name, task_id
+
+
+def _note_activity(root: Path) -> None:
+    """Count this dmx call towards the active run's agent time (GH-173).
+
+    Looks the run up without adopting a legacy one, so noting activity
+    never changes the repo. Never raises.
+    """
+    try:
+        job_id = resolve_job_id(root)
+        found = _lookup_job_run(root, job_id)
+        if found is None:
+            pending = find_pending_run(root)
+            if pending is None:
+                return
+            job_id, loop_name, task_id = pending
+        else:
+            loop_name, task_id = found
+        status = read_state(root, job_id, loop_name, task_id).get("status")
+    except Exception:  # noqa: BLE001
+        return
+    note_activity(task_id, status)
 
 
 def _lookup_job_run(root: Path, job_id: str) -> tuple[str, str] | None:
@@ -1522,6 +1558,7 @@ def _start_loop(
     *,
     pending_finish: bool = False,
     extra: dict[str, Any] | None = None,
+    client: str | None = None,
 ) -> _StartedLoop:
     """Load a loop config, initialise its state, and return the first-skill instruction.
 
@@ -1535,7 +1572,9 @@ def _start_loop(
     property.
 
     *extra* is written with the first state, such as a rework run's
-    ``rework_parent`` (GH-115).
+    ``rework_parent`` (GH-115). The run also records the settings it ran
+    with: its ``segment``, its ``ready_after`` skill and the MCP *client*
+    (GH-173).
     """
     if not pending_finish:
         refusal = _validating_start_refusal(root)
@@ -1592,6 +1631,10 @@ def _start_loop(
         # reports a bare skill instruction instead of the chain result.
         updates["validation_started_at"] = _now_iso()
         updates["finish_message"] = None
+    updates["segment"] = resolve_segment(name, config.segment)
+    updates["ready_after"] = config.ready_after or DEFAULT_READY_SKILL
+    if client:
+        updates["client"] = client
     if extra:
         updates.update(extra)
     write_initial_state(
@@ -1602,6 +1645,12 @@ def _start_loop(
         skills=config.skills,
         updates=updates,
     )
+    ensure_ticket_file(ticket_file(root, job_id, SPEC_FILE).parent)
+    if not pending_finish:
+        # Started within the agent's own call, so its clock starts now. A
+        # run chaining starts off the request path waits for its first
+        # call instead, in case nobody is there to pick it up (GH-173).
+        note_activity(task_id, None)
 
     logger.info("start_loop: name=%s job=%s task=%s", name, job_id, task_id)
 
@@ -1867,6 +1916,14 @@ def _push_open_pr(root: Path) -> str | None:
     return None
 
 
+_READY_EVENT = "ready"
+
+
+def _ready_fields(root: Path) -> dict[str, Any]:
+    sha = head_sha(root)
+    return {"sha": sha} if sha else {}
+
+
 def snapshot_loop_for_pr(root: Path) -> str:
     """Mark the active loop ``complete`` so a PR commit does not record ``running``.
 
@@ -1874,6 +1931,11 @@ def snapshot_loop_for_pr(root: Path) -> str:
     ``validator_results`` stay empty; ``loop_continue`` fills them in after
     the PR is open. No active loop is a no-op so a standalone ``/dmx/create-pr``
     still works.
+
+    It works on the run's ``ready_after`` skill, ``create-pr`` by default, so
+    a custom PR or merge request skill can call it too. Each call records a
+    ``ready`` entry with the HEAD SHA in the run's timeline; the latest one
+    before the merge is the ticket's ready moment (GH-173).
     """
     try:
         found = _find_active(root)
@@ -1884,7 +1946,18 @@ def snapshot_loop_for_pr(root: Path) -> str:
     job_id, loop_name, task_id = found
     state = read_state(root, job_id, loop_name, task_id)
     if is_pr_snapshot(state):
+        # A retry: the latest ready moment is the one that counts (GH-173).
+        write_state(
+            root,
+            job_id,
+            loop_name,
+            task_id,
+            {},
+            event=_READY_EVENT,
+            fields=_ready_fields(root),
+        )
         return f"Loop `{loop_name}` is already recorded as complete for the PR."
+    ready_skill = str(state.get("ready_after") or DEFAULT_READY_SKILL)
     skills = state.get("skills")
     index = state.get("current_skill_index")
     if (
@@ -1892,11 +1965,19 @@ def snapshot_loop_for_pr(root: Path) -> str:
         or not isinstance(index, int)
         or index < 0
         or index >= len(skills)
-        or skills[index] != "create-pr"
+        or skills[index] != ready_skill
     ):
-        return "The active loop is not on create-pr. Nothing to snapshot."
+        return f"The active loop is not on {ready_skill}. Nothing to snapshot."
     supersede_pr_snapshots(root, job_id, keep_task_id=task_id)
-    write_state(root, job_id, loop_name, task_id, {"status": LoopStatus.complete.value})
+    write_state(
+        root,
+        job_id,
+        loop_name,
+        task_id,
+        {"status": LoopStatus.complete.value},
+        event=_READY_EVENT,
+        fields=_ready_fields(root),
+    )
     return (
         f"Recorded `{loop_name}` as complete in "
         f"`.dmx/jobs/{job_id}/{loop_name}-{task_id}.json` so the PR commit does not "
@@ -2033,17 +2114,18 @@ def _rework_on_failure(
     """
     checks = failed_required_checks(config, validator_results)
     next_status = decision["next_status"]
+    paused = next_status == LoopStatus.paused.value
     in_rework = bool(settings.get("history"))
     if not checks or any(not check.reworkable for check in checks):
+        # The caller left the status for this function to write (GH-173).
+        updates: dict[str, Any] = {"status": next_status}
         if in_rework:
-            write_state(
-                root,
-                job_id,
-                loop_name,
-                task_id,
-                {"rework": {**settings, "stage": _REWORK_STOPPED}},
-            )
-        if next_status != LoopStatus.paused.value:
+            updates["rework"] = {**settings, "stage": _REWORK_STOPPED}
+        reason = None
+        if paused:
+            reason = REASON_REWORK_STOPPED if in_rework else _reason_for_checks(checks)
+        write_state(root, job_id, loop_name, task_id, updates, reason=reason)
+        if not paused:
             return None
         append_session_note(
             root,
@@ -2057,7 +2139,14 @@ def _rework_on_failure(
 
     if int(settings.get("round") or 0) >= int(settings["max_rounds"]):
         rework = {**settings, "stage": _REWORK_EXHAUSTED}
-        write_state(root, job_id, loop_name, task_id, {"rework": rework})
+        write_state(
+            root,
+            job_id,
+            loop_name,
+            task_id,
+            {"rework": rework, "status": next_status},
+            reason=REASON_REWORK_STOPPED if paused else None,
+        )
         append_session_note(
             root,
             job_id,
@@ -2067,7 +2156,7 @@ def _rework_on_failure(
         message = _rework_exhausted_message(
             loop_name, job_id, task_id, rework, decision["message"], why
         )
-        if next_status != LoopStatus.paused.value:
+        if not paused:
             return _store_outcome(root, job_id, loop_name, task_id, message)
         return message
 
@@ -2112,13 +2201,19 @@ def _begin_rework_round(
         "rework_task_id": None,
         "history": history,
     }
-    write_state(
-        root,
-        job_id,
-        loop_name,
-        task_id,
-        {"status": LoopStatus.paused.value, "rework": rework},
-    )
+    if rework["approve"]:
+        write_state(
+            root,
+            job_id,
+            loop_name,
+            task_id,
+            {"status": LoopStatus.paused.value, "rework": rework},
+            reason=REASON_REWORK_REVIEW,
+        )
+    else:
+        # No approval: the run goes straight to ``reworking``, with no pause
+        # to record in between (GH-173).
+        write_state(root, job_id, loop_name, task_id, {"rework": rework})
     append_session_note(
         root,
         job_id,
@@ -2164,7 +2259,11 @@ def _start_rework_run(
         "max_rounds": rework["max_rounds"],
     }
     started = _start_loop(
-        root, rework["loop"], pending_finish=pending_finish, extra={"rework_parent": parent}
+        root,
+        rework["loop"],
+        pending_finish=pending_finish,
+        extra={"rework_parent": parent},
+        client=read_state(root, job_id, loop_name, task_id).get("client"),
     )
     if started.task_id is None:
         stopped = {**rework, "stage": _REWORK_STOPPED}
@@ -2174,6 +2273,7 @@ def _start_rework_run(
             loop_name,
             task_id,
             {"status": LoopStatus.paused.value, "rework": stopped},
+            reason=REASON_REWORK_STOPPED,
         )
         message = (
             f"{header}\n\nThe `{rework['loop']}` rework loop could not start: "
@@ -2320,6 +2420,7 @@ def _stop_parent(
         parent_loop,
         parent_task,
         {"status": LoopStatus.paused.value, "rework": {**rework, "stage": _REWORK_STOPPED}},
+        reason=REASON_REWORK_STOPPED,
     )
     append_session_note(
         root, job_id, f"{parent_loop} loop rework stopped: {reason} (job `{job_id}`)."
@@ -2460,6 +2561,18 @@ def _manual_rework(
     return message
 
 
+def _reason_for_checks(checks: list[ReworkCheck]) -> str:
+    """``validator_error`` when every failed required check wasn't about the code."""
+    if checks and all(check.error for check in checks):
+        return REASON_VALIDATOR_ERROR
+    return REASON_FAILED_CHECK
+
+
+def _check_reason(config: LoopConfig, validator_results: list[dict[str, Any]]) -> str:
+    """Why validators paused a run: a failed check, or a validator error (GH-173)."""
+    return _reason_for_checks(failed_required_checks(config, validator_results))
+
+
 def _apply_loop_outcome(
     root: Path,
     job_id: str,
@@ -2514,37 +2627,45 @@ def _apply_loop_outcome(
     next_status = decision["next_status"]
     why = _validation_why(config, validator_results, decision)
 
+    # Decide on rework before the status write, so a run that goes on to
+    # rework is never recorded as a plain failed check first (GH-173).
+    settings = (
+        _rework_settings(config, started_state) if outcome == LoopOutcome.failure.value else None
+    )
+    updates: dict[str, Any] = {"validator_results": validator_results, "outcome": outcome}
+    if settings is None:
+        updates["status"] = next_status
     write_state(
         root,
         job_id,
         loop_name,
         task_id,
-        {
-            "validator_results": validator_results,
-            "outcome": outcome,
-            "status": next_status,
-        },
+        updates,
+        reason=(
+            _check_reason(config, validator_results)
+            if next_status == LoopStatus.paused.value
+            else None
+        ),
     )
 
-    if outcome == LoopOutcome.failure.value:
-        settings = _rework_settings(config, started_state)
-        if settings is not None:
-            paused_why = _validation_why(
-                config, validator_results, {**decision, "next_status": LoopStatus.paused.value}
-            )
-            handled = _rework_on_failure(
-                root,
-                job_id,
-                loop_name,
-                task_id,
-                config,
-                validator_results,
-                decision,
-                paused_why,
-                settings,
-            )
-            if handled is not None:
-                return handled
+    if settings is not None:
+        paused_why = _validation_why(
+            config, validator_results, {**decision, "next_status": LoopStatus.paused.value}
+        )
+        # Writes the run's status itself, with the reason that applies.
+        handled = _rework_on_failure(
+            root,
+            job_id,
+            loop_name,
+            task_id,
+            config,
+            validator_results,
+            decision,
+            paused_why,
+            settings,
+        )
+        if handled is not None:
+            return handled
 
     if next_status == LoopStatus.paused.value:
         logger.info(
@@ -2654,7 +2775,9 @@ def _apply_loop_outcome(
         )
         # No commit here: the next loop's commit or create-pr picks this
         # state up, and the chain's last loop commits it (GH-122, GH-23).
-        started = _start_loop(root, next_loop, pending_finish=True)
+        started = _start_loop(
+            root, next_loop, pending_finish=True, client=started_state.get("client")
+        )
         chain_header = (
             f"**{loop_name} loop — complete** (outcome: `{outcome}`)\n\n"
             f"Chaining automatically to **{next_loop}** loop.\n\n"
@@ -2775,6 +2898,7 @@ def _finish_loop_guarded(
                     "outcome": LoopOutcome.failure.value,
                     "finish_message": f"Error finishing the {loop_name} loop: {exc}",
                 },
+                reason=REASON_ERROR,
             )
         except Exception:  # noqa: BLE001
             logger.exception("could not record validation failure for %s", loop_name)
@@ -3064,13 +3188,12 @@ def register_loop_tools(app: FastMCP) -> None:
             root = await resolve_workspace_root(ctx, workspace_root)
         except WorkspaceRootInvalid as exc:
             return f"Could not resolve a valid workspace root: {exc}"
+        started = _start_loop(root, name, description, client=_extract_client_name(ctx))
         return with_skipped_dmx_note(
             root,
             _with_rules_reminder(
                 root,
-                with_components_line(
-                    root, _with_legacy_note(_start_loop(root, name, description).message)
-                ),
+                with_components_line(root, _with_legacy_note(started.message)),
             ),
         )
 
@@ -3098,6 +3221,7 @@ def register_loop_tools(app: FastMCP) -> None:
             root = await resolve_workspace_root(ctx, workspace_root)
         except WorkspaceRootInvalid as exc:
             return f"Could not resolve a valid workspace root: {exc}"
+        _note_activity(root)
         try:
             resolved = _resolve_skill(name, root)
         except SharedSourceError as exc:
@@ -3177,6 +3301,7 @@ def register_loop_tools(app: FastMCP) -> None:
             root = await resolve_workspace_root(ctx, workspace_root)
         except WorkspaceRootInvalid as exc:
             return f"Could not resolve a valid workspace root: {exc}"
+        _note_activity(root)
         return snapshot_loop_for_pr(root)
 
     @app.tool
@@ -3213,6 +3338,7 @@ def register_loop_tools(app: FastMCP) -> None:
             )
 
         _repair_misplaced_ticket_files(root)
+        _note_activity(root)
         try:
             found = _find_active(root)
         except AmbiguousActiveRun as exc:
@@ -3289,6 +3415,7 @@ def register_loop_tools(app: FastMCP) -> None:
                     {
                         "status": LoopStatus.paused.value,
                     },
+                    reason=REASON_APPROVAL,
                 )
                 return finish(_pause_message(loop_name, job_id, task_id, next_idx, len(skills)))
             if config.human_gate:
@@ -3321,6 +3448,7 @@ def register_loop_tools(app: FastMCP) -> None:
                     {
                         "status": LoopStatus.paused.value,
                     },
+                    reason=REASON_APPROVAL,
                 )
             return finish(_pause_message(loop_name, job_id, task_id, next_idx, len(skills)))
         else:
@@ -3357,6 +3485,7 @@ def register_loop_tools(app: FastMCP) -> None:
             )
 
         _repair_misplaced_ticket_files(root)
+        _note_activity(root)
         try:
             found = _find_active(root)
         except AmbiguousActiveRun as exc:
@@ -3492,6 +3621,7 @@ def register_loop_tools(app: FastMCP) -> None:
         except WorkspaceRootInvalid as exc:
             return f"Could not resolve a valid workspace root: {exc}"
         _repair_misplaced_ticket_files(root)
+        _note_activity(root)
         return with_skipped_dmx_note(
             root,
             with_components_line(
@@ -3526,6 +3656,7 @@ def register_loop_tools(app: FastMCP) -> None:
             root = await resolve_workspace_root(ctx, workspace_root)
         except WorkspaceRootInvalid as exc:
             return f"Could not resolve a valid workspace root: {exc}"
+        _note_activity(root)
         try:
             found = _find_active(root)
         except AmbiguousActiveRun:

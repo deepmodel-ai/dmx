@@ -55,6 +55,9 @@ class ReworkCheck:
     message: str
     findings: list[str] = field(default_factory=list)
     reason: str | None = None
+    # The failure wasn't about the code: a timeout, a missing tool, a crash
+    # or a stale input (GH-173).
+    error: bool = False
 
     @property
     def reworkable(self) -> bool:
@@ -87,7 +90,9 @@ def failed_required_checks(
 
     A check is not reworkable when its validator marks it
     ``"reworkable": false``, when the validator errored, or when it was
-    never reported.
+    never reported. ``error`` is set when the failure wasn't about the code:
+    the validator errored, the check wasn't reported, or the check says
+    ``"error": true`` (GH-173).
     """
     reported: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     for result in validator_results:
@@ -108,6 +113,7 @@ def failed_required_checks(
                         tool=validator.tool,
                         message="",
                         reason=f"the check was not reported by `{validator.tool}`",
+                        error=True,
                     )
                 )
                 continue
@@ -127,7 +133,10 @@ def failed_required_checks(
             ][:MAX_FINDINGS]
             reason: str | None = None
             result_message = _first_line(result.get("message"))
-            if result_message.startswith(_VALIDATOR_ERROR) or message.startswith(_VALIDATOR_ERROR):
+            runner_error = result_message.startswith(_VALIDATOR_ERROR) or message.startswith(
+                _VALIDATOR_ERROR
+            )
+            if runner_error:
                 reason = result_message or message
             elif check.get("reworkable") is False:
                 reason = message or "the validator marked it not reworkable"
@@ -138,6 +147,7 @@ def failed_required_checks(
                     message=message,
                     findings=findings,
                     reason=reason,
+                    error=runner_error or check.get("error") is True,
                 )
             )
     return found

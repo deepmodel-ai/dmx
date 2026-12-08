@@ -16,12 +16,14 @@ Schema hierarchy::
       human_gate: bool
       on_complete: OnCompleteConfig
         on_failure.rework: ReworkConfig | None   — fix failed checks, then re-run
+      segment: define | build | ready | None   — for delivery metrics (GH-173)
+      ready_after: str | None      — the skill that marks the ticket ready for its PR
 """
 
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 
 import yaml
 from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
@@ -170,6 +172,11 @@ class LoopConfig(BaseModel):
     human_gate: bool = True
     on_complete: OnCompleteConfig = Field(default_factory=OnCompleteConfig)
     require_branch: RequireBranch | None = None
+    # Which part of a ticket's life this loop covers, for delivery metrics
+    # (GH-173). Unset: a bundled loop's own segment, else ``build``.
+    segment: Literal["define", "build", "ready"] | None = None
+    # The skill that marks the ticket ready for its PR. Unset: ``create-pr``.
+    ready_after: str | None = None
 
     @field_validator("name")
     @classmethod
@@ -185,6 +192,16 @@ class LoopConfig(BaseModel):
             if not skill.strip():
                 raise ValueError("skill names must not be empty strings")
         return v
+
+    @model_validator(mode="after")
+    def ready_after_is_a_skill(self) -> LoopConfig:
+        """``ready_after`` must name one of the loop's skills, so a typo fails at load."""
+        if self.ready_after is not None and self.ready_after not in self.skills:
+            raise ValueError(
+                f"ready_after '{self.ready_after}' is not one of this loop's skills: "
+                f"{', '.join(self.skills)}"
+            )
+        return self
 
     @model_validator(mode="after")
     def repeat_until_known(self) -> LoopConfig:

@@ -16,7 +16,9 @@ check fails when any run fails or a touched component has no test command.
 For rework (GH-115), a failed ``tests_pass`` lists ``findings``: each failed
 run and the lines that name a failing test. When nothing failed because of
 the code (no test command, a tool not on PATH, a component with no ``test``,
-a timeout), it is marked ``reworkable: false`` instead.
+a timeout), it is marked ``reworkable: false`` and ``error: true`` instead
+(GH-173). A run whose tests fail without naming a failing test is
+``reworkable: false`` but not an error.
 
 Contract
 --------
@@ -153,7 +155,7 @@ def _timeout_result(
     return {
         "pass": False,
         "message": f"{detail} {where}",
-        "checks": [{"name": "tests_pass", "pass": False, "reworkable": False}],
+        "checks": [{"name": "tests_pass", "pass": False, "reworkable": False, "error": True}],
     }
 
 
@@ -488,6 +490,10 @@ def run_components(
             check["findings"] = findings
         else:
             check["reworkable"] = False
+        if not reworkable:
+            # A missing toolchain, an unconfigured component or a timeout:
+            # not a code failure (GH-173).
+            check["error"] = True
     return {
         "pass": passed,
         "message": "\n".join([header, *lines, *notes]),
@@ -514,7 +520,7 @@ def run(
                 "(pyproject.toml, package.json test script, Makefile test target, or go.mod). "
                 "Set `test_command` in `.dmx/config.md`."
             ),
-            "checks": [{"name": "tests_pass", "pass": False, "reworkable": False}],
+            "checks": [{"name": "tests_pass", "pass": False, "reworkable": False, "error": True}],
         }
 
     cmd, cmd_str = found
@@ -534,7 +540,7 @@ def run(
         return {
             "pass": False,
             "message": message,
-            "checks": [{"name": "tests_pass", "pass": False, "reworkable": False}],
+            "checks": [{"name": "tests_pass", "pass": False, "reworkable": False, "error": True}],
         }
     except subprocess.TimeoutExpired:
         return _timeout_result(cmd_str, inner, timeout_seconds, loop_name)
@@ -543,7 +549,7 @@ def run(
         return {
             "pass": False,
             "message": f"Tests failed — `{cmd_str}` collected no tests (exit 5)",
-            "checks": [{"name": "tests_pass", "pass": False, "reworkable": False}],
+            "checks": [{"name": "tests_pass", "pass": False, "reworkable": False, "error": True}],
         }
     known = tuple(read_config_list(workspace_root, KNOWN_FAILURES_KEY) or ())
     status, failing, seen, unseen = _judge(proc, known)
