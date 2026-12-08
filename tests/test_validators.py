@@ -470,7 +470,9 @@ class TestRunTests:
     def test_no_recognized_command_fails(self, tmp_path: Path) -> None:
         result = run_tests.run(tmp_path)
         assert result["pass"] is False
-        assert result["checks"] == [{"name": "tests_pass", "pass": False, "reworkable": False}]
+        assert result["checks"] == [
+            {"name": "tests_pass", "pass": False, "reworkable": False, "error": True}
+        ]
 
     def test_makefile_target_passing(self, tmp_path: Path) -> None:
         (tmp_path / "Makefile").write_text(
@@ -575,7 +577,9 @@ class TestRunTests:
 
         assert result["pass"] is False
         assert result["message"] == "Test command `go test ./...` not found on PATH"
-        assert result["checks"] == [{"name": "tests_pass", "pass": False, "reworkable": False}]
+        assert result["checks"] == [
+            {"name": "tests_pass", "pass": False, "reworkable": False, "error": True}
+        ]
 
     @_NEEDS_GO
     @pytest.mark.usefixtures("isolated_go")
@@ -748,7 +752,9 @@ class TestConfiguredTestCommand:
         result = run_tests.run(tmp_path)
 
         assert result["message"].startswith("`sh` not found on PATH, needed to run `true`")
-        assert result["checks"] == [{"name": "tests_pass", "pass": False, "reworkable": False}]
+        assert result["checks"] == [
+            {"name": "tests_pass", "pass": False, "reworkable": False, "error": True}
+        ]
 
     @_NEEDS_GO
     @pytest.mark.usefixtures("isolated_go")

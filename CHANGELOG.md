@@ -9,6 +9,24 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **(GH-173)** Loop runs keep their history as it happens, so a later report can show where a ticket's time went. Nothing is sent anywhere.
+  - **A timeline in each run file.** Every status change appends `{id, at, event, status, reason}`. Pauses say why: `approval` for a `human_gate`, `failed_check`, `rework_review` when rework waits for approval, `rework_stopped` when rework stops or runs out of rounds, and `validator_error`. A run that fails and is reopened for rework records both.
+  - **Agent time, kept out of the repo.** dmx notes the time of each call in `~/.cache/dmx/activity/` (or `$XDG_CACHE_HOME/dmx/activity/`), never in the repo. At each status change, the run file gets `derived`: seconds the agent was working (calls less than 10 minutes apart), and the length of each longer gap, without timestamps. `loop_status` still writes nothing.
+  - **Each run records the settings it ran with:** its `segment` (`define`, `build` or `ready`), its `ready_after` skill, and the MCP client's name. Loop YAML gains two optional fields to set them. `segment` defaults to the bundled loop of the same name, or `build`. `ready_after` defaults to `create-pr`, and must be one of the loop's skills.
+  - **The ready moment.** `snapshot_loop_for_pr` works on the run's `ready_after` skill rather than only `create-pr`, so a custom PR or merge request skill can call it before committing `.dmx/`. Each call records a `ready` entry with the HEAD SHA, including a retry, so the latest one counts.
+  - **A ticket ID.** A job folder gets `ticket.json` with a `ticket_uuid` when its first run starts. It moves with the folder when a pending job gets its real name.
+  - **Validators can say a failure wasn't about the code.** A check may carry `"error": true`: a timeout, a missing tool or command, a crash, or a stale input. When every failed required check has it, the pause is a `validator_error`. The runner sets it when a validator can't run, `run_tests` sets it for a missing test command, a missing tool, a timeout or no tests collected, and `spec_adherence` for a missing or stale report. A required check that isn't reported counts as an error too.
+
+### Changed
+
+- **(GH-173)** `validate` leaves loop state under `.dmx/jobs/` out of the diff it reviews, using `':(top,exclude).dmx/jobs/**/*.json'`, which also works from a monorepo subfolder. Run files committed during a ticket were part of the reviewed diff and cost tokens for nothing.
+
+### Fixed
+
+- **(GH-173)** The validator worker no longer loses a state write. It writes a run's file from a thread while request handlers write it too, and an update could be overwritten. State writes, job renames and run moves now take a per-job lock.
+
 ## [0.8.6] — 2026-12-07
 
 **Upgrading from 0.8.5.** Nothing to run: the rules didn't change. Bump the version you pin. To start tickets from more than one integration branch, such as gitflow's `release/*` branches, add `branch_base_alternates` to `.dmx/config.md` (see [Branches](https://dmx.deepmodel.ai/configuration/branches)); without it nothing changes. A repo whose `.dmx/shared-sources.yaml` declares a source that isn't in `.dmx/shared-sources.lock` now gets an error naming that source instead of the bundled skill; run `/dmx/update-shared-sources` and commit the lock.

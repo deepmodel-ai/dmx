@@ -49,10 +49,14 @@ import time
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from dmx.exceptions import AmbiguousActiveRun
+from dmx.loop_history import job_lock, record_transition
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 # How many times to retry a state-file replace that Windows refuses.
 _REPLACE_ATTEMPTS = 20
@@ -422,7 +426,9 @@ def write_initial_state(
         state.update(updates)
 
     path = state_path(workspace_root, job_id, loop_name, task_id)
-    _replace_json(path, state)
+    with job_lock(workspace_root, job_id):
+        record_transition(state)
+        _replace_json(path, state)
     return path
 
 
@@ -443,8 +449,17 @@ def write_state(
     loop_name: str,
     task_id: str,
     updates: dict[str, Any],
+    *,
+    reason: str | None = None,
+    event: str | None = None,
+    fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Merge *updates* into the state file and return the updated state.
+
+    The read, merge and replace happen under the job's lock, so the
+    validator worker thread and a request handler can't lose each other's
+    changes. When *updates* sets ``status``, or *event* is given, the
+    change is recorded in the run's ``timeline`` (GH-173).
 
     Args:
         workspace_root: Repo root.
@@ -452,14 +467,21 @@ def write_state(
         loop_name: Loop name.
         task_id: Task ID.
         updates: Dict of fields to merge into the state.
+        reason: Why the run is in its new status, such as ``approval``.
+            Set by the code that decides it.
+        event: Force a timeline entry with this event name.
+        fields: Extra fields for that entry, such as a ready ``sha``.
 
     Returns:
         The full updated state dict.
     """
-    state = read_state(workspace_root, job_id, loop_name, task_id)
-    state.update(updates)
-    state["updated_at"] = _now_iso()
-    _replace_json(state_path(workspace_root, job_id, loop_name, task_id), state)
+    with job_lock(workspace_root, job_id):
+        state = read_state(workspace_root, job_id, loop_name, task_id)
+        state.update(updates)
+        if "status" in updates or event is not None:
+            record_transition(state, reason=reason, event=event, fields=fields)
+        state["updated_at"] = _now_iso()
+        _replace_json(state_path(workspace_root, job_id, loop_name, task_id), state)
     return state
 
 
@@ -698,6 +720,7 @@ def supersede_pr_snapshots(workspace_root: Path, job_id: str, *, keep_task_id: s
                     }
                 ],
             },
+            event="run.closed",
         )
 
 
@@ -752,8 +775,23 @@ def rename_job(workspace_root: Path, old_job_id: str, new_job_id: str) -> None:
     destination already has a file of the same name, the source file stays
     where it is rather than overwriting it.
 
-    A no-op if *old_job_id* has no folder.
+    A no-op if *old_job_id* has no folder. Holds both jobs' locks, so a
+    validator worker can't write a state file while it moves (GH-173).
     """
+    with _jobs_locked(workspace_root, old_job_id, new_job_id):
+        _rename_job_locked(workspace_root, old_job_id, new_job_id)
+
+
+@contextlib.contextmanager
+def _jobs_locked(workspace_root: Path, *job_ids: str) -> Iterator[None]:
+    """Hold the locks for several jobs, always taken in the same order."""
+    with contextlib.ExitStack() as stack:
+        for job_id in sorted(set(job_ids)):
+            stack.enter_context(job_lock(workspace_root, job_id))
+        yield
+
+
+def _rename_job_locked(workspace_root: Path, old_job_id: str, new_job_id: str) -> None:
     old_dir = _job_dir(workspace_root, old_job_id)
     if not old_dir.exists():
         return
@@ -794,6 +832,17 @@ def move_one_run(
     Other files in the old job directory stay where they are. Returns
     ``False`` when the source is missing or the destination already exists.
     """
+    with _jobs_locked(workspace_root, old_job_id, new_job_id):
+        return _move_one_run_locked(workspace_root, old_job_id, new_job_id, loop_name, task_id)
+
+
+def _move_one_run_locked(
+    workspace_root: Path,
+    old_job_id: str,
+    new_job_id: str,
+    loop_name: str,
+    task_id: str,
+) -> bool:
     source = state_path(workspace_root, old_job_id, loop_name, task_id)
     if not source.is_file():
         return False

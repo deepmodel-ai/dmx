@@ -67,6 +67,8 @@ validators:
 on_optional_failure: warn     # warn or ignore, for checks with required: false
 failure_handling: pause       # pause or fail, for required checks
 human_gate: true              # pause after each skill for review
+segment: build                # define, build or ready: for delivery metrics; default build
+# ready_after: create-pr      # only in a loop that opens the PR: the skill that marks it ready
 on_complete:
   on_success:
     trigger_loop: null        # a loop to start next, or null
@@ -130,6 +132,7 @@ A validator is a Python script. dmx runs it with the same Python that runs dmx, 
 - **Report every check the loop declares.** A declared check that isn't reported counts as failed.
 - **`findings`** (optional) lists one line per problem. Rework turns them into the task's sub-points.
 - **`reworkable: false`** marks a failure that isn't a code change, such as a missing or stale report, or a missing tool. Rework then leaves the check alone.
+- **`error: true`** (optional) marks a failure that isn't about the code at all, such as a timeout, a missing tool or command, a crash, or a stale input. Set it with `reworkable: false`. When every failed required check has it, the pause is recorded as a validator error, not a failed check.
 - **Grading a report.** When a validator grades a report a skill wrote, compare the report's recorded commit with `git rev-parse HEAD`. Fail as not reworkable when it's stale, so the skill is run again rather than the code being changed.
 
 ## Step 6 — Add checks to a standard loop for one component

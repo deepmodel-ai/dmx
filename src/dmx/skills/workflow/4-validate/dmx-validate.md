@@ -38,10 +38,10 @@ If `tasks.md` is missing, stop: "tasks.md not found. Run `/dmx/plan` first."
 
 ## Step 4 — Read the diff
 
-Run:
+Run (loop state under `.dmx/jobs/` is left out; it isn't part of the change):
 ```
-git diff origin/{base}..HEAD
-git diff origin/{base}..HEAD --stat
+git diff origin/{base}..HEAD -- ':(top)' ':(top,exclude).dmx/jobs/**/*.json'
+git diff origin/{base}..HEAD --stat -- ':(top)' ':(top,exclude).dmx/jobs/**/*.json'
 git rev-parse HEAD
 ```
 

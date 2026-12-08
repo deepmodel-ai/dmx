@@ -36,6 +36,7 @@ from dmx.loop_tools import _VALIDATORS_RUNNING as RUNNING
 from dmx.server import create_app
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -514,7 +515,7 @@ class TestLoopStateIsolationIntegration:
         jobs_dir = tmp_path / ".dmx" / "jobs"
         assert {p.name for p in jobs_dir.iterdir()} == {"GH-1", "GH-2"}
 
-        gh1_state = next((jobs_dir / "GH-1").glob("*.json"))
+        gh1_state = next(_run_files(jobs_dir / "GH-1"))
         assert "GH-1" in gh1_state.read_text(encoding="utf-8")
 
         gh2_active = find_active_run(tmp_path, "GH-2")
@@ -574,6 +575,11 @@ class TestLoopStateIsolationIntegration:
         b_state = _read_json(tmp_path / ".dmx" / "jobs" / "GH-B" / f"dev-{b_active[1]}.json")
         assert b_state["status"] == "paused"
         assert b_state["skills_completed"] == ["implement-next-phase"]
+
+
+def _run_files(folder: Path, pattern: str = "*.json") -> Iterator[Path]:
+    """Loop run state files, without the job's ``ticket.json`` (GH-173)."""
+    return (path for path in sorted(folder.glob(pattern)) if path.name != "ticket.json")
 
 
 def _read_json(path: Path) -> dict:
@@ -829,7 +835,7 @@ class TestAsyncValidators:
             outcome = await status_task
 
         assert "quickfinish loop — complete" in outcome
-        state = _read_json(next((tmp_path / ".dmx" / "jobs").glob("*/*.json")))
+        state = _read_json(next(_run_files(tmp_path / ".dmx" / "jobs", "*/*.json")))
         assert state["skills_completed"] == ["do-thing"]
         assert state["validator_results"]
 
@@ -1014,7 +1020,7 @@ class TestAsyncValidators:
         assert "still validating" in refused
         assert "quickfinish loop — complete" in outcome
         jobs = tmp_path / ".dmx" / "jobs"
-        assert len(list(jobs.glob("*/*.json"))) == 1
+        assert len(list(_run_files(jobs, "*/*.json"))) == 1
 
     @pytest.mark.asyncio
     async def test_repeating_advance_on_a_later_skill_does_not_move_the_index(
@@ -1036,7 +1042,7 @@ class TestAsyncValidators:
 
         assert "already recorded" in second
         assert "Current skill is `second`" in second
-        state = _read_json(next((tmp_path / ".dmx" / "jobs").glob("*/*.json")))
+        state = _read_json(next(_run_files(tmp_path / ".dmx" / "jobs", "*/*.json")))
         assert state["skills_completed"] == ["first"]
         assert state["current_skill_index"] == 1
 

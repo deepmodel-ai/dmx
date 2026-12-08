@@ -34,6 +34,12 @@ A failed check may also carry ``"findings": [str, ...]`` (one line each) and
 required check into a task from its message and findings, unless one is
 marked not reworkable (GH-115).
 
+A check that failed for a reason other than the code (a timeout, a missing
+tool or command, a crash, a stale input) may also carry ``"error": true``.
+When every failed required check has it, the run's pause is recorded as a
+validator error rather than a failed check (GH-173). The runner sets it on
+its own synthetic result when a validator can't be run.
+
 The orchestrator does not care what happens inside — deterministic tool
 calls, LLM calls, or both. Non-determinism lives inside the validator.
 
@@ -290,13 +296,18 @@ def run_validators(
                 "tool": validator_cfg.tool,
                 "pass": False,
                 "message": f"Validator error: {exc}",
-                "checks": [{"name": check.name, "pass": False} for check in validator_cfg.checks]
+                "error": True,
+                "checks": [
+                    {"name": check.name, "pass": False, "error": True}
+                    for check in validator_cfg.checks
+                ]
                 or (
                     [
                         {
                             "name": validator_cfg.tool,
                             "pass": False,
                             "message": f"Validator error: {exc}",
+                            "error": True,
                         }
                     ]
                     if validator_cfg.require_reported
