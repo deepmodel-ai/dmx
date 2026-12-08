@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.6] — 2026-12-07
+
+**Upgrading from 0.8.5.** Nothing to run: the rules didn't change. Bump the version you pin. To start tickets from more than one integration branch, such as gitflow's `release/*` branches, add `branch_base_alternates` to `.dmx/config.md` (see [Branches](https://dmx.deepmodel.ai/configuration/branches)); without it nothing changes. A repo whose `.dmx/shared-sources.yaml` declares a source that isn't in `.dmx/shared-sources.lock` now gets an error naming that source instead of the bundled skill; run `/dmx/update-shared-sources` and commit the lock.
+
 ### Added
 
 - **(GH-168)** Tickets can start from more than one integration branch. `branch_base` stays the default. List the others in `.dmx/config.md` as names or glob patterns, such as gitflow's `branch_base_alternates: ["release/*"]`, or a long-lived branch per release or team.
@@ -364,7 +368,9 @@ Projects initialized before configurable branch roles may have `.dmx/config.md` 
 - **CI** — GitHub Actions matrix: Python 3.11/3.12/3.13 × ubuntu/macos; ruff, mypy, pytest
 - **Publishing** — OIDC trusted publisher workflow on `v*` tags
 
-[Unreleased]: https://github.com/deepmodel-ai/dmx/compare/v0.8.4...HEAD
+[Unreleased]: https://github.com/deepmodel-ai/dmx/compare/v0.8.6...HEAD
+[0.8.6]: https://github.com/deepmodel-ai/dmx/compare/v0.8.5...v0.8.6
+[0.8.5]: https://github.com/deepmodel-ai/dmx/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/deepmodel-ai/dmx/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/deepmodel-ai/dmx/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/deepmodel-ai/dmx/compare/v0.8.1...v0.8.2
