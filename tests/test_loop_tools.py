@@ -1115,7 +1115,14 @@ class TestResolveSkillSharedSources:
 
     def test_not_found_returns_none(self, tmp_path: Path) -> None:
         _write_shared_sources_config(tmp_path, [("acme", "git::https://x//?ref=v1")])
+        (tmp_path / ".dmx" / "vendor" / "acme" / "skills").mkdir(parents=True)
         assert _resolve_skill("totally-nonexistent-skill", tmp_path) is None
+
+    def test_unlocked_source_without_a_vendored_copy_raises(self, tmp_path: Path) -> None:
+        """GH-167: an unlocked source isn't skipped, so the bundled skill doesn't load quietly."""
+        _write_shared_sources_config(tmp_path, [("acme", "git::https://x//?ref=v1")])
+        with pytest.raises(SharedSourceError, match="`acme` is in `.dmx/shared-sources.yaml`"):
+            _resolve_skill("commit", tmp_path)
 
     def test_path_traversal_name_rejected_even_when_target_exists(self, tmp_path: Path) -> None:
         """GH-40 review: a `../`-laden name must never escape .dmx/skills/,

@@ -579,7 +579,12 @@ def detect_collisions(sources: list[SharedSource], workspace_root: Path) -> list
         for filename in _names_in(workspace_root / app_rel_dir, category):
             owners_by_file.setdefault(filename, []).append(_APP_REPO_OWNER)
         for source in sources:
-            source_dir = source_root(workspace_root, source) / category
+            try:
+                source_dir = source_root(workspace_root, source) / category
+            except SharedSourceError:
+                # Not locked (its refresh just failed) or not fetchable: the
+                # update already reported it, and it shadows nothing.
+                continue
             for filename in _names_in(source_dir, category):
                 owners_by_file.setdefault(filename, []).append(source.name)
 

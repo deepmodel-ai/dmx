@@ -208,7 +208,15 @@ class TestPathHelpers:
         source = SharedSource(
             name="acme", source="git::https://x?ref=v1", url="https://x", subdir=None, ref="v1"
         )
+        (tmp_path / ".dmx" / "vendor" / "acme").mkdir(parents=True)
         assert source_root(tmp_path, source) == tmp_path / ".dmx" / "vendor" / "acme"
+
+    def test_source_root_unlocked_and_not_vendored_raises(self, tmp_path: Path) -> None:
+        source = SharedSource(
+            name="acme", source="git::https://x?ref=v1", url="https://x", subdir=None, ref="v1"
+        )
+        with pytest.raises(SharedSourceError, match=r"not in `\.dmx/shared-sources\.lock`"):
+            source_root(tmp_path, source)
 
     def test_source_root_with_subdir(self, tmp_path: Path) -> None:
         source = SharedSource(
@@ -218,4 +226,5 @@ class TestPathHelpers:
             subdir="shared",
             ref="v1",
         )
+        (tmp_path / ".dmx" / "vendor" / "acme").mkdir(parents=True)
         assert source_root(tmp_path, source) == tmp_path / ".dmx" / "vendor" / "acme" / "shared"
