@@ -2633,6 +2633,10 @@ def _apply_loop_outcome(
         _rework_settings(config, started_state) if outcome == LoopOutcome.failure.value else None
     )
     updates: dict[str, Any] = {"validator_results": validator_results, "outcome": outcome}
+    if "first_validator_results" not in started_state:
+        # Later rounds replace validator_results; first-pass yield needs the
+        # first evaluation (GH-176).
+        updates["first_validator_results"] = validator_results
     if settings is None:
         updates["status"] = next_status
     write_state(

@@ -43,6 +43,7 @@ __all__ = [
     "GitHubPull",
     "History",
     "Merge",
+    "fetch_changes_after",
     "fetch_github_pulls",
     "read_history",
 ]
@@ -71,6 +72,7 @@ class GitHubPull:
     merged_at: datetime | None
     head_ref: str
     author_is_bot: bool
+    head_oid: str = ""
 
 
 @dataclass
@@ -87,6 +89,8 @@ class Merge:
     files: int
     uses_dmx: bool
     second_parent: str | None
+    dmx_folders: list[str] = field(default_factory=list)
+    head_oid: str = ""
     opened_at: datetime | None = None
     merged_at: datetime | None = None
     reverted: bool = False
@@ -115,6 +119,8 @@ class History:
     repo: str | None
     branches: list[str]
     merges: list[Merge] = field(default_factory=list)
+    refs: list[str] = field(default_factory=list)
+    jobs_path: str = ".dmx/jobs"
     github: str | None = None
     notes: list[str] = field(default_factory=list)
 
@@ -216,8 +222,8 @@ def _size(root: Path, parent: str, sha: str, dmx_path: str) -> tuple[int, int]:
     return lines, files
 
 
-def _uses_dmx(root: Path, parent: str, sha: str, jobs_path: str) -> bool:
-    """The merge added or changed a ``.dmx/jobs/`` folder that has a ``spec.md``."""
+def _dmx_folders(root: Path, parent: str, sha: str, jobs_path: str) -> list[str]:
+    """Job folders with a ``spec.md`` that the merge added or changed, relative to jobs."""
     changed = _git(
         root, "diff", "--name-status", "--no-renames", parent, sha, "--", f":(top){jobs_path}"
     )
@@ -227,12 +233,19 @@ def _uses_dmx(root: Path, parent: str, sha: str, jobs_path: str) -> bool:
         if "\t" in row and row.split("\t", 1)[0][:1] in {"A", "M"}
     ]
     if not touched:
-        return False
+        return []
     tree = _git(root, "ls-tree", "-r", "--name-only", sha, "--", f":(top){jobs_path}")
     folders = [
         path.removesuffix("spec.md") for path in tree.splitlines() if path.endswith("/spec.md")
     ]
-    return any(path.startswith(folder) for path in touched for folder in folders)
+    prefix = f"{jobs_path}/"
+    return sorted(
+        {
+            folder.removeprefix(prefix).rstrip("/")
+            for folder in folders
+            if any(path.startswith(folder) for path in touched)
+        }
+    )
 
 
 def _iso(moment: datetime) -> str:
@@ -295,7 +308,7 @@ def fetch_github_pulls(
     pulls: dict[int, GitHubPull] = {}
     for start in range(0, len(numbers), _GRAPHQL_BATCH):
         batch = numbers[start : start + _GRAPHQL_BATCH]
-        fields = "number createdAt mergedAt headRefName author { __typename }"
+        fields = "number createdAt mergedAt headRefName headRefOid author { __typename }"
         aliases = " ".join(f"p{n}: pullRequest(number: {n}) {{ {fields} }}" for n in batch)
         query = (
             "query($owner: String!, $name: String!) "
@@ -342,8 +355,33 @@ def fetch_github_pulls(
                 merged_at=_parse_time(node.get("mergedAt")),
                 head_ref=str(node.get("headRefName") or ""),
                 author_is_bot=author.get("__typename") == "Bot",
+                head_oid=str(node.get("headRefOid") or ""),
             )
     return pulls, None
+
+
+def fetch_changes_after(owner: str, name: str, base: str, head: str) -> int | None:
+    """Lines changed outside ``.dmx/`` between *base* and *head*, from GitHub's compare."""
+    if shutil.which("gh") is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                "gh",
+                "api",
+                f"repos/{owner}/{name}/compare/{base}...{head}",
+                "--jq",
+                '[.files[] | select(.filename | startswith(".dmx/") | not) | .changes] | add // 0',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_GH_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    text = proc.stdout.strip()
+    return int(text) if proc.returncode == 0 and text.isdigit() else None
 
 
 def read_history(
@@ -368,7 +406,7 @@ def read_history(
     branches, others = integration_branches(root)
     remote = set(_remote_branches(root))
     origin = _repo_from_origin(root)
-    history = History(repo="/".join(origin) if origin else None, branches=[])
+    history = History(repo="/".join(origin) if origin else None, branches=[], jobs_path=jobs_path)
     refs: dict[str, str] = {}
     for branch in branches:
         ref = _ref(root, branch, remote)
@@ -377,6 +415,7 @@ def read_history(
             continue
         refs[branch] = ref
         history.branches.append(branch)
+        history.refs.append(ref)
     if not refs:
         history.notes.append("No integration branch found. Set `branch_base` in `.dmx/config.md`.")
         return history
@@ -408,6 +447,7 @@ def read_history(
             if not parents:
                 continue
             lines, files = _size(root, parents[0], sha, dmx_path)
+            folders = _dmx_folders(root, parents[0], sha, jobs_path)
             merge = Merge(
                 base=branch,
                 sha=sha,
@@ -417,8 +457,9 @@ def read_history(
                 pr_number=_pr_number(subject),
                 lines=lines,
                 files=files,
-                uses_dmx=_uses_dmx(root, parents[0], sha, jobs_path),
+                uses_dmx=bool(folders),
                 second_parent=parents[1] if len(parents) > 1 else None,
+                dmx_folders=folders,
             )
             if merge.pr_number is None:
                 merge.excluded = EXCLUDED_NO_PR
@@ -463,6 +504,7 @@ def _add_github(
             continue
         merge.opened_at = pull.created_at
         merge.merged_at = pull.merged_at
+        merge.head_oid = pull.head_oid
         if merge.excluded is None and pull.author_is_bot:
             merge.excluded = EXCLUDED_BOT
         if merge.excluded is None and is_branch_line(pull.head_ref):

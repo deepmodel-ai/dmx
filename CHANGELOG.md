@@ -27,6 +27,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - **Data:** git history of `branch_base` and every branch matching `branch_base_alternates`, and each PR's open and merge times from GitHub through `gh`. Without `gh`, it reports what git alone shows and says so.
   - **Options:** `--since`, `--until` (fixed for reproducible output), `--out` and `--csv`.
 
+- **(GH-176)** `dmx report` shows where dmx tickets' time went, from the loop history committed with each ticket. It reads every commit on the integration branches, so tickets whose folders were pruned still count.
+  - **The window** runs from each ticket's first `build` run to its ready moment: the latest `ready` entry, or the end of its last run, flagged. Define time (spec and plan) is reported separately, because not every team does those in dmx.
+  - **Every moment** is agent working, agent quiet, or stalled (from each run's `derived` gaps), or waiting on a person by reason (`approval`, `failed_check`, `rework_review`, `rework_stopped`, `validator_error`, or between loops). A wait longer than `--park-after` (default 24 hours) is parked. A gap longer than `--stall-after` (default 120 minutes) is stalled beyond that point. Both are report options, so changing one reinterprets all history.
+  - **Headlines, each with a guardrail:** build-to-ready time (also by size, through the PR that delivered the ticket), agent-working share, unplanned stops per ticket, and approval wait.
+  - **Quality:** first-pass yield per check, rework, spec conformance (labelled self-assessed), changes after ready (from GitHub's compare between the ready SHA and the PR head, excluding `.dmx/`), and validation time.
+  - **Output:** a section in the HTML and a third file, `dmx-report-<date>-tickets.csv`, with one row per ticket.
+  - **Recording:** loop runs now keep `first_validator_results`, the first evaluation, which later rounds used to replace.
+
 ### Changed
 
 - **(GH-173)** `validate` leaves loop state under `.dmx/jobs/` out of the diff it reviews, using `':(top,exclude).dmx/jobs/**/*.json'`, which also works from a monorepo subfolder. Run files committed during a ticket were part of the reviewed diff and cost tokens for nothing.

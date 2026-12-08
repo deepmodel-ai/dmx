@@ -319,6 +319,22 @@ def _parse_date(_ctx: click.Context, _param: click.Parameter, value: str | None)
     help="Where to write the CSV (default: next to the HTML in .dmx/reports/).",
 )
 @click.option(
+    "--stall-after",
+    "stall_minutes",
+    type=click.FloatRange(min=1),
+    default=120,
+    show_default=True,
+    help="Minutes between dmx calls after which a running loop counts as stalled.",
+)
+@click.option(
+    "--park-after",
+    "park_hours",
+    type=click.FloatRange(min=0.1),
+    default=24,
+    show_default=True,
+    help="Hours after which a wait on a person counts as parked.",
+)
+@click.option(
     "--workspace-root",
     type=click.Path(exists=True, file_okay=False, path_type=Path),
     default=None,
@@ -330,13 +346,16 @@ def report(
     until: Any,
     out: Path | None,
     csv_path: Path | None,
+    stall_minutes: float,
+    park_hours: float,
     workspace_root: Path | None,
 ) -> None:
-    """Compare PRs that used dmx with those that didn't, before and after adoption.
+    """Compare PRs that used dmx with those that didn't, and show where dmx tickets' time went.
 
-    Reads the integration branches' history, and each PR's open and merge
-    times from GitHub through `gh` when it can. Writes a self-contained HTML
-    report and a CSV. Nothing is sent anywhere.
+    Reads the integration branches' history, including committed loop history,
+    and each PR's open and merge times from GitHub through `gh` when it can.
+    Writes a self-contained HTML report, a CSV of PRs and a CSV of dmx
+    tickets. Nothing is sent anywhere.
     """
     from datetime import timedelta
 
@@ -346,10 +365,12 @@ def report(
     root, _skipped = find_dmx_root((workspace_root or Path.cwd()).resolve())
     end = until + timedelta(days=1) - timedelta(seconds=1) if until else None
     try:
-        built = build_report(root, since=since, until=end)
+        built = build_report(
+            root, since=since, until=end, stall_minutes=stall_minutes, park_hours=park_hours
+        )
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
-    html_path, csv_file = write_report(built, root, out=out, csv_path=csv_path)
+    html_path, csv_file, tickets_file = write_report(built, root, out=out, csv_path=csv_path)
     counted = len(built.prs)
     click.echo(
         f"{counted} PR{'' if counted == 1 else 's'} counted, {built.adoption_rate:.0%} used dmx."
@@ -358,6 +379,7 @@ def report(
         click.echo(f"No GitHub data: {built.github}. Review times are left out.")
     click.echo(f"HTML: {html_path}")
     click.echo(f"CSV:  {csv_file}")
+    click.echo(f"      {tickets_file}")
 
 
 @main.command(name="check")
