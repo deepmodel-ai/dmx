@@ -498,15 +498,15 @@ def _inside(report: Report) -> str:
     totals = section.totals()
     overall = sum(totals.values()) or 1.0
     parts.append("<h3>Where the time went</h3>")
+    time_rows = [
+        [_e(name), _hours(hours), f"{hours / overall:.0%}"]
+        for name, hours in sorted(totals.items(), key=lambda kv: -kv[1])
+        if hours > 0
+    ]
     parts.append(
-        _table(
-            ["Category", "Time", "Share"],
-            [
-                [_e(name), _hours(hours), f"{hours / overall:.0%}"]
-                for name, hours in sorted(totals.items(), key=lambda kv: -kv[1])
-                if hours > 0
-            ],
-        )
+        _table(["Category", "Time", "Share"], time_rows)
+        if time_rows
+        else _muted("No ticket in this window was recorded with a timeline.")
     )
 
     sized, coarse = section.build_to_ready_by_size()
