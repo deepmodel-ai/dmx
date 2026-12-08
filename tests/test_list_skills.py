@@ -149,7 +149,7 @@ class TestListSkills:
     def test_malformed_shared_sources_returns_the_error_string(self, tmp_path: Path) -> None:
         _write(tmp_path, ".dmx/shared-sources.yaml", "shared_sources: nope\n")
         message = list_skills(tmp_path)
-        assert message.startswith("Error reading .dmx/shared-sources.yaml:")
+        assert message.startswith("Error reading shared sources:")
         assert "must be a list" in message
 
 
@@ -209,4 +209,4 @@ class TestListSkillsTool:
         async with Client(app) as client:
             result = await client.call_tool("list_skills", {"workspace_root": str(tmp_path)})
 
-        assert str(result.data).startswith("Error reading .dmx/shared-sources.yaml:")
+        assert str(result.data).startswith("Error reading shared sources:")

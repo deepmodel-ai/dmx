@@ -302,19 +302,21 @@ def source_root(
     truth: if ``shared-sources.yaml`` changed the address since, the locked
     address and commit are still used until ``/dmx/update-shared-sources``
     runs. Without an entry it is the 0.5 vendored copy,
-    ``.dmx/vendor/{name}/``, which may not exist. ``subdir`` (from
+    ``.dmx/vendor/{name}/``, when that folder exists. ``subdir`` (from
     ``//<subdir>`` in the address) narrows where within that tree
     loops/skills/validators are actually searched for, mirroring how the
     ``git::...//<subdir>`` address works in Terraform.
 
-    A component's source (GH-90) has no vendored fallback: without a lock
-    entry it raises. Every tree is cached under the repo's ``.dmx/.cache/``,
+    A source with no lock entry and no vendored copy raises rather than
+    being skipped, so a lookup never falls through to the next tier without
+    saying why (GH-167). A component's source (GH-90) has no vendored
+    fallback at all. Every tree is cached under the repo's ``.dmx/.cache/``,
     so sources locked at the same commit share one copy.
 
     Raises:
-        SharedSourceError: The lock is malformed, a component's source is not
-            locked, or a locked source cannot be fetched or does not match
-            its hash.
+        SharedSourceError: The lock is malformed, a source is not locked
+            (and, repo-wide, has no vendored copy), or a locked source cannot
+            be fetched or does not match its hash.
     """
     entry = read_lock(workspace_root, component=component).get(source.name)
     if entry is None and component is not None:
@@ -325,6 +327,12 @@ def source_root(
         )
     if entry is None:
         root = vendor_dir(workspace_root, source.name)
+        if not root.is_dir():
+            raise SharedSourceError(
+                f"`{source.name}` is in `.dmx/shared-sources.yaml` but not in "
+                "`.dmx/shared-sources.lock`, so its skills, loops and validators "
+                "can't be used. Run `/dmx/update-shared-sources` and commit the lock."
+            )
         return (root / source.subdir) if source.subdir else root
     # source_cache imports this module, so the import stays here.
     from dmx.source_cache import ensure_fetched

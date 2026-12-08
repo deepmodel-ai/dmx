@@ -365,12 +365,13 @@ def list_skills(workspace_root: Path) -> str:
     skills only.
 
     Returns the shared-sources error string when ``.dmx/shared-sources.yaml``
-    is malformed, and one line when nothing is listed.
+    is malformed or a declared source can't be read, and one line when
+    nothing is listed.
     """
     try:
         entries = _skill_catalog(workspace_root)
     except SharedSourceError as exc:
-        return f"Error reading .dmx/shared-sources.yaml: {exc}"
+        return f"Error reading shared sources: {exc}"
     if has_components(workspace_root):
         ids = ticket_component_ids(workspace_root, current_job(workspace_root))
         entries = component_skill_catalog(workspace_root, ids) + entries
@@ -3097,13 +3098,13 @@ def register_loop_tools(app: FastMCP) -> None:
             root = await resolve_workspace_root(ctx, workspace_root)
         except WorkspaceRootInvalid as exc:
             return f"Could not resolve a valid workspace root: {exc}"
-        refusal = scope_refusal(root, current_job(root), name)
-        if refusal and _resolve_skill(name, root) is not None:
-            return refusal
         try:
             resolved = _resolve_skill(name, root)
         except SharedSourceError as exc:
-            return f"Error reading .dmx/shared-sources.yaml: {exc}"
+            return f"Error reading shared sources: {exc}"
+        refusal = scope_refusal(root, current_job(root), name)
+        if refusal and resolved is not None:
+            return refusal
         if resolved is None:
             return f"Skill '{name}' not found. Check the skill name or add it to .dmx/skills/."
 
