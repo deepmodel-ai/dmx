@@ -6,7 +6,10 @@ is installed. Otherwise nothing here imports the OpenTelemetry SDK.
 Sent as OTLP log records:
 
 - **a transition** (``dmx.transition``) for each timeline entry, with the
-  entry's ``id`` and fields and the run's ``derived`` figures;
+  entry's ``id`` and fields: exactly what is committed, so the CI export
+  (``dmx report --export otlp``) sends the same record;
+- **the run's figures** (``dmx.run``, keyed by ``task_id``) with each
+  transition: its status and ``derived`` figures. The newest one counts;
 - **a heartbeat** (``dmx.heartbeat``) every :data:`HEARTBEAT_SECONDS` for
   each run this process has touched that is not finished, with its status
   and ``derived`` figures. It stops when the process ends.
@@ -41,6 +44,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "EVENT_HEARTBEAT",
+    "EVENT_RUN",
     "EVENT_TRANSITION",
     "HEARTBEAT_SECONDS",
     "LIVE",
@@ -48,15 +52,20 @@ __all__ = [
     "configured_mode",
     "emit_transition",
     "endpoint",
+    "identity_attributes",
+    "make_logger",
     "repository_url",
+    "run_attributes",
     "sdk_available",
     "track_run",
+    "transition_attributes",
 ]
 
 TELEMETRY_KEY = "telemetry"
 LIVE = "live"
 EVENT_TRANSITION = "dmx.transition"
 EVENT_HEARTBEAT = "dmx.heartbeat"
+EVENT_RUN = "dmx.run"
 HEARTBEAT_SECONDS = 300
 DEFAULT_ENDPOINT = "http://localhost:4318"
 
@@ -174,17 +183,39 @@ def _put(attributes: dict[str, Any], key: str, value: object) -> None:
         attributes[key] = value
 
 
-def _run_attributes(root: Path, state: dict[str, Any]) -> dict[str, Any]:
-    job_id = str(state.get("job_id") or "")
+def identity_attributes(
+    repo: str | None, ticket_uuid: str | None, state: dict[str, Any]
+) -> dict[str, Any]:
+    """The attributes that say which run a record is about."""
     attributes: dict[str, Any] = {}
-    _put(attributes, "vcs.repository.url", repository_url(root.resolve()))
-    _put(attributes, "dmx.ticket_uuid", _ticket_uuid(root, job_id) if job_id else None)
-    _put(attributes, "dmx.job_id", job_id)
+    _put(attributes, "vcs.repository.url", repo)
+    _put(attributes, "dmx.ticket_uuid", ticket_uuid)
+    _put(attributes, "dmx.job_id", state.get("job_id"))
     _put(attributes, "dmx.loop", state.get("loop_name"))
     _put(attributes, "dmx.task_id", state.get("task_id"))
     _put(attributes, "dmx.segment", state.get("segment"))
     _put(attributes, "dmx.client", state.get("client"))
+    return attributes
+
+
+def transition_attributes(identity: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+    """A transition record: the run's identity and the committed timeline *entry*."""
+    attributes = dict(identity)
+    for key, value in entry.items():
+        if key not in _ENTRY_SKIP:
+            _put(attributes, f"dmx.{key}", value)
+    _put(attributes, "dmx.version", entry.get("dmx_version"))
+    _put(attributes, "dmx.client", entry.get("client"))
+    return attributes
+
+
+def run_attributes(
+    identity: dict[str, Any], state: dict[str, Any], version: str | None
+) -> dict[str, Any]:
+    """A run's figures: its status and ``derived`` totals, raw."""
+    attributes = dict(identity)
     _put(attributes, "dmx.status", state.get("status"))
+    _put(attributes, "dmx.version", version)
     derived = state.get("derived")
     if isinstance(derived, dict):
         _put(attributes, "dmx.agent_working_s", derived.get("agent_working_s"))
@@ -194,13 +225,19 @@ def _run_attributes(root: Path, state: dict[str, Any]) -> dict[str, Any]:
     return attributes
 
 
+def _live_identity(root: Path, state: dict[str, Any]) -> dict[str, Any]:
+    job_id = str(state.get("job_id") or "")
+    ticket = _ticket_uuid(root, job_id) if job_id else None
+    return identity_attributes(repository_url(root.resolve()), ticket, state)
+
+
 def _version() -> str | None:
     from dmx.loop_history import _dmx_version  # noqa: PLC0415
 
     return _dmx_version()
 
 
-def _nanoseconds(value: object) -> int | None:
+def nanoseconds(value: object) -> int | None:
     if not isinstance(value, str):
         return None
     try:
@@ -214,8 +251,35 @@ def _nanoseconds(value: object) -> int | None:
 # ---------------------------------------------------------------------------
 
 
+def make_logger(exporter: Any = None, *, max_queue_size: int | None = None) -> tuple[Any, Any]:
+    """``(provider, logger)`` sending through *exporter*, OTLP over HTTP by default.
+
+    Raises ``ImportError`` when the ``otel`` extra is missing.
+    """
+    from opentelemetry.sdk.logs import LoggerProvider  # noqa: PLC0415
+    from opentelemetry.sdk.logs.export import BatchLogRecordProcessor  # noqa: PLC0415
+    from opentelemetry.sdk.resources import Resource  # noqa: PLC0415
+
+    if exporter is None:
+        from opentelemetry.exporter.otlp.proto.http.log_exporter import (  # noqa: PLC0415
+            OTLPLogExporter,
+        )
+
+        exporter = OTLPLogExporter()
+    resource = {"service.name": "dmx"}
+    version = _version()
+    if version:
+        resource["service.version"] = version
+    # Not the global provider: the host process may have its own.
+    provider = LoggerProvider(resource=Resource.create(resource))
+    provider.add_log_record_processor(
+        BatchLogRecordProcessor(exporter, max_queue_size=max_queue_size)
+    )
+    return provider, provider.get_logger("dmx", version)
+
+
 def _get_logger() -> Any:
-    """The SDK logger, set up on first use; ``None`` if the extra is missing."""
+    """The live logger, set up on first use; ``None`` if the extra is missing."""
     global _logger, _unavailable  # noqa: PLW0603
     if _logger is not None or _unavailable:
         return _logger
@@ -223,30 +287,15 @@ def _get_logger() -> Any:
         if _logger is not None or _unavailable:
             return _logger
         try:
-            from opentelemetry.exporter.otlp.proto.http.log_exporter import (  # noqa: PLC0415
-                OTLPLogExporter,
-            )
-            from opentelemetry.sdk.logs import LoggerProvider  # noqa: PLC0415
-            from opentelemetry.sdk.logs.export import BatchLogRecordProcessor  # noqa: PLC0415
-            from opentelemetry.sdk.resources import Resource  # noqa: PLC0415
+            _provider, _logger = make_logger()
         except ImportError:
             _unavailable = True
             return None
-        resource = {"service.name": "dmx"}
-        version = _version()
-        if version:
-            resource["service.version"] = version
-        # Not the global provider: the host process may have its own.
-        provider = LoggerProvider(resource=Resource.create(resource))
-        provider.add_log_record_processor(BatchLogRecordProcessor(OTLPLogExporter()))
-        _logger = provider.get_logger("dmx", version)
         return _logger
 
 
-def _emit(event_name: str, timestamp: int | None, attributes: dict[str, Any]) -> None:
-    logger = _get_logger()
-    if logger is None:
-        return
+def emit(logger: Any, event_name: str, timestamp: int | None, attributes: dict[str, Any]) -> None:
+    """Send one record through *logger*."""
     logger.emit(
         timestamp=timestamp,
         body=attributes.get("dmx.event", event_name),
@@ -255,18 +304,21 @@ def _emit(event_name: str, timestamp: int | None, attributes: dict[str, Any]) ->
     )
 
 
+def _emit(event_name: str, timestamp: int | None, attributes: dict[str, Any]) -> None:
+    logger = _get_logger()
+    if logger is not None:
+        emit(logger, event_name, timestamp, attributes)
+
+
 def emit_transition(root: Path, state: dict[str, Any], entry: dict[str, Any]) -> None:
     """Send one timeline *entry* of the run *state*, if live telemetry is on."""
     try:
         if not _enabled(root):
             return
-        attributes = _run_attributes(root, state)
-        for key, value in entry.items():
-            if key not in _ENTRY_SKIP:
-                _put(attributes, f"dmx.{key}", value)
-        _put(attributes, "dmx.version", entry.get("dmx_version") or _version())
-        _put(attributes, "dmx.client", entry.get("client"))
-        _emit(EVENT_TRANSITION, _nanoseconds(entry.get("at")), attributes)
+        identity = _live_identity(root, state)
+        at = nanoseconds(entry.get("at"))
+        _emit(EVENT_TRANSITION, at, transition_attributes(identity, entry))
+        _emit(EVENT_RUN, at, run_attributes(identity, state, _version()))
         _track(root, state)
     except Exception:  # noqa: BLE001, S110
         pass
@@ -341,9 +393,8 @@ def beat() -> int:
             derived = activity_summary(task_id)
             if derived is not None:
                 state["derived"] = derived
-            attributes = _run_attributes(root, state)
+            attributes = run_attributes(_live_identity(root, state), state, _version())
             attributes["dmx.id"] = str(uuid4())
-            _put(attributes, "dmx.version", _version())
             _emit(EVENT_HEARTBEAT, time.time_ns(), attributes)
             sent += 1
         except Exception:  # noqa: BLE001, S112

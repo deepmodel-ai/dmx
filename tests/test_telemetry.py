@@ -143,18 +143,26 @@ def test_each_transition_is_sent_with_its_committed_id(
     assert second["_timestamp"] > first["_timestamp"]
 
 
-def test_derived_figures_go_with_the_transition(
+def test_run_figures_go_with_each_transition(
     tmp_path: Path, exported: InMemoryLogRecordExporter
 ) -> None:
+    """Transitions carry only what's committed; the run's figures are a record of their own."""
     _live(tmp_path)
     write_initial_state(tmp_path, "dev", "GH-7", "task-d", ["implement"], {"status": "running"})
     note_activity("task-d", None, now=1000.0)
     note_activity("task-d", "running", now=1030.0)
     note_activity("task-d", "running", now=1030.0 + 1500)
     write_state(tmp_path, "GH-7", "dev", "task-d", {"status": "validating"})
-    last = _records(exported, telemetry.EVENT_TRANSITION)[-1]
+
+    transition = _records(exported, telemetry.EVENT_TRANSITION)[-1]
+    assert "dmx.agent_working_s" not in transition
+    runs = _records(exported, telemetry.EVENT_RUN)
+    assert len(runs) == 2
+    last = runs[-1]
+    assert (last["dmx.task_id"], last["dmx.status"]) == ("task-d", "validating")
     assert last["dmx.agent_working_s"] == 30
     assert list(last["dmx.gaps_min"]) == [25.0]
+    assert last["_timestamp"] == transition["_timestamp"]
 
 
 def test_nothing_private_is_sent(tmp_path: Path, exported: InMemoryLogRecordExporter) -> None:

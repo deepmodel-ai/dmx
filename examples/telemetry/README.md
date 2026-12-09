@@ -49,10 +49,13 @@ The passwords in `docker-compose.yaml` are placeholders for local use.
 
 OTLP log records, with `service.name` set to `dmx`:
 
-- **`dmx.transition`:** one for each entry in a run's timeline, with the same `dmx.id` as the entry committed in the run file. It includes the run's `derived` figures (`dmx.agent_working_s`, `dmx.gaps_min`).
-- **`dmx.heartbeat`:** every 5 minutes for each run the dmx server has touched that isn't finished. Heartbeats stop when the server stops.
+- **`dmx.transition`:** one for each entry in a run's timeline, with the same `dmx.id` and fields as the entry committed in the run file.
+- **`dmx.run`:** with each transition, the run's status and agent time (`dmx.agent_working_s`, and `dmx.gaps_min`: the length of each gap of more than 10 minutes between dmx calls). Keyed by `dmx.task_id`; the newest one counts.
+- **`dmx.heartbeat`:** every 5 minutes for each run the dmx server has touched that isn't finished, with the same figures as `dmx.run`. Heartbeats stop when the server stops.
 
 Every record carries `vcs.repository.url` (`host/owner/name`), `dmx.ticket_uuid`, `dmx.job_id`, `dmx.loop`, `dmx.task_id`, `dmx.segment`, `dmx.status`, `dmx.version` and `dmx.client`. A transition also carries `dmx.event`, `dmx.reason`, and `dmx.outcome` or `dmx.sha` where they apply.
+
+Transitions and run records carry only what is committed in the run files, so the CI export sends identical records for the same history.
 
 **Never sent:** code, diffs, spec or task text, findings, file paths, ticket titles or author identities. The time of each dmx call stays on the developer's machine; only the derived totals are sent.
 
@@ -61,7 +64,10 @@ If the endpoint is slow or down, loops carry on: the SDK sends in the background
 ## The tables
 
 - **`dmx.otel_logs`:** every record as the collector wrote it.
-- **`dmx.events`:** one row per dmx record, keyed by `id`, so a record that arrives twice (live, then from the CI export) counts once. Query it with `FINAL`. Heartbeats are kept for 30 days.
+- **`dmx.events`:** transitions and heartbeats, keyed by `id`, so a record that arrives twice (live, then from the CI export) counts once. Heartbeats are kept for 30 days.
+- **`dmx.runs`:** each run's latest status and agent time, keyed by `task_id`.
+
+Query both with `FINAL`.
 
 ## The dashboard
 

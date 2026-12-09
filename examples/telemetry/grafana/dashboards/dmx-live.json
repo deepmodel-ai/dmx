@@ -205,7 +205,7 @@
       "id": 4,
       "type": "stat",
       "title": "Agent working time",
-      "description": "Agent working time of runs with a record in the time range, from their derived figures.",
+      "description": "Agent working time of runs whose latest record is in the time range.",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "dmx-clickhouse"
@@ -226,7 +226,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT sum(w) AS working\nFROM (\n  SELECT max(agent_working_s) AS w\n  FROM dmx.events FINAL\n  WHERE repo IN (${repo:singlequote}) AND $__timeFilter(at)\n  GROUP BY task_id\n)"
+          "rawSql": "SELECT sum(agent_working_s) AS working\nFROM dmx.runs FINAL\nWHERE repo IN (${repo:singlequote}) AND $__timeFilter(at)"
         }
       ],
       "fieldConfig": {

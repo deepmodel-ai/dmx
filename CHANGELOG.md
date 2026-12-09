@@ -37,11 +37,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **(GH-177)** Live telemetry: dmx can send loop history to OpenTelemetry while work happens, for a live view of work in progress, waits and stalls. It's off by default.
   - **Turning it on:** `telemetry: live` in `.dmx/config.md`, and dmx installed with the `otel` extra (`deepmodel-dmx[otel]`). The endpoint and headers come from the standard `OTEL_EXPORTER_OTLP_*` variables. dmx sends OTLP over HTTP.
-  - **What's sent,** as OTLP log records: each timeline entry (`dmx.transition`) with the same `id` as the committed entry and the run's `derived` figures, and a heartbeat (`dmx.heartbeat`) every 5 minutes for each open run the dmx server has touched. Every record carries the repository (`host/owner/name`), ticket, job, loop and run IDs, the segment, status, dmx version and client.
+  - **What's sent,** as OTLP log records: each timeline entry (`dmx.transition`) with the same `id` and fields as the committed entry; the run's status and `derived` figures (`dmx.run`, keyed by `task_id`) with each transition; and a heartbeat (`dmx.heartbeat`) every 5 minutes for each open run the dmx server has touched. Transitions and run records carry only what's committed, so the CI export can send identical ones. Every record carries the repository (`host/owner/name`), ticket, job, loop and run IDs, the segment, status, dmx version and client.
   - **Never sent:** code, diffs, spec or task text, findings, file paths, ticket titles or author identities. The time of each call stays on the developer's machine.
   - **Never in the way:** the OpenTelemetry SDK batches and retries on its own thread, so a slow or unreachable endpoint doesn't slow a loop. With telemetry off, or without the extra, nothing is sent and the SDK isn't imported.
   - **`dmx check`** shows where telemetry goes, and warns when `telemetry: live` is set without the extra, or with a setting dmx doesn't know.
-  - **A reference setup** in `examples/telemetry/`: an OpenTelemetry Collector writing to ClickHouse, a `dmx.events` table that removes duplicates by record `id`, and a Grafana dashboard showing work in progress by state, stalled runs, waiting time by reason, and headline figures.
+  - **A reference setup** in `examples/telemetry/`: an OpenTelemetry Collector writing to ClickHouse, tables that remove duplicates by key (`dmx.events` by record `id`, `dmx.runs` by `task_id`), and a Grafana dashboard showing work in progress by state, stalled runs, waiting time by reason, and headline figures.
   - **A ticket's first run** now creates its `ticket.json` before the run's first state write, so the first record carries the ticket ID.
 
 ### Changed
