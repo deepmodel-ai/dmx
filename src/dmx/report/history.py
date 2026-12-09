@@ -8,7 +8,8 @@ without is a direct commit and isn't counted as a PR.
 For each PR this reads:
 
 - **size:** lines and files changed against the first parent, without
-  ``.dmx/``;
+  ``.dmx/``, lock files (:data:`LOCK_FILES`) or files marked
+  ``linguist-generated`` in ``.gitattributes`` (GH-184);
 - **uses dmx:** whether it added or changed a ``.dmx/jobs/`` folder that has
   a ``spec.md``. A PR that only deletes job folders (pruning) doesn't count;
 - **reverted:** whether a later commit on an integration branch says
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
 __all__ = [
+    "LOCK_FILES",
     "GitHubPull",
     "History",
     "Merge",
@@ -201,7 +203,66 @@ def _pr_number(subject: str) -> int | None:
     return None
 
 
+# Files a package manager writes. They're left out of a PR's size, like
+# generated files, so regenerating one doesn't make a small PR look big.
+LOCK_FILES = frozenset(
+    {
+        "Cargo.lock",
+        "Gemfile.lock",
+        "Package.resolved",
+        "Pipfile.lock",
+        "Podfile.lock",
+        "bun.lock",
+        "bun.lockb",
+        "composer.lock",
+        "conan.lock",
+        "deno.lock",
+        "flake.lock",
+        "go.sum",
+        "gradle.lockfile",
+        "mix.lock",
+        "npm-shrinkwrap.json",
+        "package-lock.json",
+        "packages.lock.json",
+        "pdm.lock",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "pubspec.lock",
+        "uv.lock",
+        "yarn.lock",
+    }
+)
+_GENERATED_VALUES = frozenset({"set", "true"})
+
+
+def _generated(root: Path, sha: str, paths: list[str]) -> set[str]:
+    """Which *paths* ``.gitattributes`` marks ``linguist-generated`` at commit *sha*.
+
+    Paths go in and out NUL-separated, as bytes: on Windows a text-mode pipe
+    would turn each newline into CRLF, and no path would match.
+    """
+    if not paths:
+        return set()
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "check-attr", f"--source={sha}", "-z", "--stdin"]
+            + ["linguist-generated"],
+            input=b"\0".join(path.encode() for path in paths) + b"\0",
+            capture_output=True,
+            timeout=_GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    if proc.returncode != 0:
+        return set()
+    fields = proc.stdout.decode("utf-8", errors="replace").split("\0")
+    # Each record is path, attribute, value.
+    return {fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] in _GENERATED_VALUES}
+
+
 def _size(root: Path, parent: str, sha: str, dmx_path: str) -> tuple[int, int]:
+    """Lines and files changed, without ``.dmx/``, lock files or generated files."""
     out = _git(
         root,
         "diff",
@@ -213,9 +274,16 @@ def _size(root: Path, parent: str, sha: str, dmx_path: str) -> tuple[int, int]:
         ":(top)",
         f":(top,exclude){dmx_path}",
     )
-    lines = files = 0
+    rows = []
     for row in out.splitlines():
-        added, deleted, _path = (row.split("\t", 2) + ["", ""])[:3]
+        added, deleted, path = (row.split("\t", 2) + ["", ""])[:3]
+        if path.rsplit("/", 1)[-1] not in LOCK_FILES:
+            rows.append((added, deleted, path))
+    generated = _generated(root, sha, [path for _a, _d, path in rows])
+    lines = files = 0
+    for added, deleted, path in rows:
+        if path in generated:
+            continue
         files += 1
         lines += int(added) if added.isdigit() else 0
         lines += int(deleted) if deleted.isdigit() else 0

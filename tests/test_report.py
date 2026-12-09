@@ -203,6 +203,24 @@ class TestHistory:
         backmerge = merges[repo["backmerge"]]
         assert backmerge.excluded == EXCLUDED_BRANCH_MERGE  # type: ignore[attr-defined]
 
+    def test_lock_and_generated_files_are_left_out_of_size(self, tmp_path: Path) -> None:
+        """Regenerating a lock file or generated code doesn't make a small PR big (GH-184)."""
+        root = tmp_path
+        _git(root, "init", "-q", "-b", "main")
+        (root / ".dmx").mkdir()
+        (root / ".dmx/config.md").write_text("branch_base: main\n", encoding="utf-8")
+        _commit(root, "Initial", "2026-01-01T10:00:00Z")
+        (root / ".gitattributes").write_text("gen/** linguist-generated\n", encoding="utf-8")
+        _write(root, "src/x.py", 5)
+        _write(root, "uv.lock", 500)
+        _write(root, "web/package-lock.json", 300)
+        _write(root, "gen/api_pb2.py", 400)
+        sha = _commit(root, "Add x (#1)", "2026-01-10T10:00:00Z")
+        merge = _by_sha(_build(root))[sha]
+        # src/x.py and .gitattributes; the generated file is marked in the same PR.
+        assert (merge.lines, merge.files) == (6, 2)  # type: ignore[attr-defined]
+        assert merge.size == "XS"  # type: ignore[attr-defined]
+
     def test_pruning_alone_is_not_using_dmx(self, tmp_path: Path, repo: dict[str, str]) -> None:
         prune = _by_sha(_build(tmp_path))[repo["prune"]]
         assert not prune.uses_dmx  # type: ignore[attr-defined]
@@ -235,7 +253,7 @@ class TestHistory:
         report = _build(tmp_path)
         assert report.github == "skipped"
         assert not report.has_review_times
-        assert "Review time needs GitHub data" in render_html(report, UNTIL)
+        assert "No review times: the report has no GitHub data." in render_html(report, UNTIL)
 
 
 # ---------------------------------------------------------------------------
@@ -267,7 +285,7 @@ class TestCompare:
     ) -> None:
         report = _build(tmp_path, _fetcher({}))
         assert report.by_size == []
-        assert "nothing to compare like for like" in render_html(report, UNTIL)
+        assert "No month in the window had both" in render_html(report, UNTIL)
 
 
 # ---------------------------------------------------------------------------
@@ -331,7 +349,20 @@ class TestOutput:
         page = render_html(_build(tmp_path, _fetcher({})), UNTIL)
         assert "<script" not in page
         assert "http" not in page.split("<main>", 1)[0]
-        assert "consistent with" in page
+
+    def test_html_shows_data_without_interpreting_it(
+        self, tmp_path: Path, repo: dict[str, str]
+    ) -> None:
+        page = render_html(_build(tmp_path, _fetcher({})), UNTIL)
+        assert "PRs, dmx and others" in page
+        for narration in ("What this shows", "consistent with", "proof", "isn't idle time"):
+            assert narration not in page
+        assert "values:" not in page  # every value is in the CSVs instead
+
+    def test_durations_scale(self) -> None:
+        from dmx.report.render import _hours  # noqa: PLC0415
+
+        assert [_hours(v) for v in (30 / 3600, 0.5, 5, 72)] == ["30 s", "30 min", "5.0 h", "3.0 d"]
 
 
 def test_cli(tmp_path: Path, repo: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:

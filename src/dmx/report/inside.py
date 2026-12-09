@@ -117,6 +117,10 @@ class TicketSection:
                 passed[name] += ok
         return [CheckYield(name, passed[name], total[name]) for name in sorted(total)]
 
+    def setup_checks(self) -> set[str]:
+        """Checks evaluated in define or ready runs rather than build runs."""
+        return {name for t in self.tickets for name in t.setup_checks}
+
     def rework(self) -> tuple[int, Summary]:
         reworked = [t.rework_rounds for t in self.tickets if t.rework_rounds]
         return len(reworked), summarize([float(r) for r in reworked])
