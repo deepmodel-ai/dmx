@@ -18,13 +18,15 @@ import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from dmx.report.stats import MIN_N_P85, SIZE_BUCKETS, Summary, summarize
+from dmx.report.stats import MIN_N_P85, Summary, summarize
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from dmx.report.compare import Period, Report
     from dmx.report.history import Merge
+    from dmx.report.inside import TicketSection
 
 __all__ = ["REPORTS_DIR", "render_csv", "render_html", "render_tickets_csv", "write_report"]
 
@@ -58,11 +60,14 @@ def _stamp(moment: datetime | None) -> str:
 
 
 def _hours(value: float | None) -> str:
-    """A duration in hours, as minutes under an hour and days over two days."""
+    """A duration given in hours, in seconds, minutes, hours or days as it suits."""
     if value is None:
         return "—"
+    seconds = value * 3600
+    if seconds < 60:
+        return f"{round(seconds)} s"
     if value < 1:
-        return f"{round(value * 60)} min"
+        return f"{round(seconds / 60)} min"
     if value >= 48:
         return f"{value / 24:.1f} d"
     return f"{value:.1f} h"
@@ -76,18 +81,24 @@ def _text(value: str) -> str:
     return _CODE_RE.sub(r"<code>\1</code>", _e(value))
 
 
-def _summary(summary: Summary) -> str:
+def _summary(summary: Summary, *, fmt: Callable[[float | None], str] | None = None) -> str:
+    """``p50 · p85 · N``. Each value is in the CSVs."""
     if summary.n == 0:
         return '<span class="muted">none</span>'
-    parts = [f"p50 {_hours(summary.p50)}"]
+    show = fmt or _hours
+    parts = [f"p50 {show(summary.p50)}"]
     if summary.p85 is not None:
-        parts.append(f"p85 {_hours(summary.p85)}")
-    parts.append(f"N {summary.n}")
-    text = " · ".join(parts)
-    if summary.points:
-        values = ", ".join(_hours(v) for v in summary.points)
-        text += f'<div class="points">values: {_e(values)}</div>'
-    return text
+        parts.append(f"p85 {show(summary.p85)}")
+    parts.append(f'<span class="muted">N {summary.n}</span>')
+    return " · ".join(parts)
+
+
+def _lines(value: float | None) -> str:
+    return "—" if value is None else f"{value:g} lines"
+
+
+def _share(value: float | None) -> str:
+    return "—" if value is None else f"{value:.0%}"
 
 
 _STYLE = """
@@ -102,22 +113,25 @@ body { margin:0; background:var(--bg); color:var(--fg);
   font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 960px; margin: 0 auto; padding: 32px 16px 64px; }
 h1 { font-size: 26px; margin: 0 0 4px; }
-h2 { font-size: 18px; margin: 36px 0 8px; }
-h3 { font-size: 15px; margin: 22px 0 6px; }
+h2 { font-size: 18px; margin: 40px 0 10px; padding-top: 16px; border-top: 1px solid var(--line); }
+h3 { font-size: 15px; margin: 24px 0 8px; }
 p, li { max-width: 72ch; }
-.muted, .points { color: var(--muted); }
-.points { font-size: 12px; }
-.tiles { display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap:12px; margin: 20px 0; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+.row-label { color: var(--muted); font-size: 13px; margin: 18px 0 6px; text-transform: uppercase;
+  letter-spacing: .04em; }
+.tiles { display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:12px; }
 .tile { background:var(--card); border-radius:10px; padding:14px 16px; }
 .tile .label { color:var(--muted); font-size:13px; }
 .tile .value { font-size:22px; font-weight:600; }
-.tile .sub { font-size:13px; }
+.tile .sub { font-size:13px; color:var(--muted); }
 table { width:100%; border-collapse: collapse; font-size:14px; }
 th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line);
   vertical-align: top; }
 th { color:var(--muted); font-weight:500; }
+td.num, th.num { text-align:right; font-variant-numeric: tabular-nums; }
 .wrap { overflow-x:auto; }
+details summary { cursor:pointer; color:var(--muted); margin: 8px 0; }
 .legend span { display:inline-block; width:10px; height:10px; border-radius:2px;
   margin:0 4px 0 12px; }
 svg text { fill: var(--muted); font-size: 11px; }
@@ -132,15 +146,108 @@ def _tile(label: str, value: str, sub: str = "") -> str:
     )
 
 
+def _tiles(label: str, tiles: list[str]) -> str:
+    return f'<div class="row-label">{_e(label)}</div><div class="tiles">{"".join(tiles)}</div>'
+
+
+def _table(
+    headers: list[str], rows: list[list[str]], *, numeric: frozenset[int] = frozenset()
+) -> str:
+    def cell(tag: str, i: int, value: str) -> str:
+        cls = ' class="num"' if i in numeric else ""
+        return f"<{tag}{cls}>{value}</{tag}>"
+
+    head = "".join(cell("th", i, h) for i, h in enumerate(headers)) if any(headers) else ""
+    body = "".join(
+        "<tr>" + "".join(cell("td", i, c) for i, c in enumerate(row)) + "</tr>" for row in rows
+    )
+    return (
+        f'<div class="wrap"><table>{f"<thead><tr>{head}</tr></thead>" if head else ""}'
+        f"<tbody>{body}</tbody></table></div>"
+    )
+
+
+def _muted(text: str) -> str:
+    return f'<p class="muted small">{text}</p>'
+
+
+# ---------------------------------------------------------------------------
+# Summary
+# ---------------------------------------------------------------------------
+
+
+def _overall(prs: list[Merge], uses_dmx: bool) -> Summary:
+    return summarize(
+        [m.review_hours for m in prs if m.uses_dmx is uses_dmx and m.review_hours is not None]
+    )
+
+
+def _pr_tiles(report: Report) -> str:
+    prs = report.prs
+    dmx = [m for m in prs if m.uses_dmx]
+    tiles = [
+        _tile("PRs merged", str(len(prs)), f"{len(dmx)} used dmx ({report.adoption_rate:.0%})"),
+    ]
+    if report.has_review_times:
+        for label, flag in (("Review time p50, dmx", True), ("Review time p50, others", False)):
+            summary = _overall(prs, flag)
+            tiles.append(_tile(label, _hours(summary.p50), f"N {summary.n}"))
+    tiles.append(_tile("Reverted", str(len(report.reverted)), f"of {len(prs)} PRs"))
+    return _tiles("PRs", tiles)
+
+
+def _build_checks(section: TicketSection) -> tuple[int, int]:
+    setup = section.setup_checks()
+    checks = [c for c in section.first_pass() if c.name not in setup]
+    return sum(c.passed for c in checks), sum(c.total for c in checks)
+
+
+def _ticket_tiles(section: TicketSection | None) -> str:
+    if section is None or not section.tickets:
+        return ""
+    btr = section.build_to_ready()
+    changes = section.changes_after_ready()
+    stops = section.unplanned_per_ticket()
+    passed, total = _build_checks(section)
+    reworked, _rounds = section.rework()
+    count = len(section.tickets)
+    in_flight = f"{section.in_flight} in flight" if section.in_flight else ""
+    tiles = [
+        _tile("Tickets ready", str(count), in_flight),
+        _tile(
+            "Build to ready, p50",
+            _hours(btr.p50),
+            f"changes after ready p50: {_lines(changes.p50)}" if changes.n else "",
+        ),
+        _tile(
+            "Agent working",
+            _share(section.agent_share()),
+            "of build to ready"
+            + (f" · {stops:.1f} unplanned stops a ticket" if stops is not None else ""),
+        ),
+        _tile(
+            "First-pass yield, build checks",
+            f"{passed / total:.0%}" if total else "—",
+            f"rework: {reworked} of {count} tickets",
+        ),
+    ]
+    return _tiles("dmx tickets", tiles)
+
+
+# ---------------------------------------------------------------------------
+# PRs, dmx and others
+# ---------------------------------------------------------------------------
+
+
 def _chart(report: Report) -> str:
     """Monthly PRs merged, split into dmx and non-dmx."""
     months = report.months
     if not months:
         return ""
-    width, height, pad = 720, 180, 28
+    width, height, pad = 720, 110, 28
     peak = max(row.total for row in months) or 1
     step = (width - pad) / len(months)
-    bar = max(4.0, step * 0.6)
+    bar = max(4.0, min(step * 0.6, 48.0))
     parts = [
         f'<svg viewBox="0 0 {width} {height + 24}" width="100%" role="img" '
         'aria-label="PRs merged per month, split into dmx and non-dmx">'
@@ -152,7 +259,7 @@ def _chart(report: Report) -> str:
         parts.append(
             f'<rect x="{x:.1f}" y="{height - total_h:.1f}" width="{bar:.1f}" '
             f'height="{total_h - dmx_h:.1f}" fill="var(--other)"><title>{_e(row.month)}: '
-            f"{row.total - row.dmx} non-dmx</title></rect>"
+            f"{row.total - row.dmx} other</title></rect>"
         )
         parts.append(
             f'<rect x="{x:.1f}" y="{height - dmx_h:.1f}" width="{bar:.1f}" '
@@ -161,113 +268,227 @@ def _chart(report: Report) -> str:
         )
         parts.append(
             f'<text x="{x + bar / 2:.1f}" y="{height + 16}" text-anchor="middle">'
-            f"{_e(row.month[2:])}</text>"
+            f"{_e(row.month)}</text>"
         )
     parts.append(f'<text x="0" y="12">{peak}</text><text x="0" y="{height}">0</text>')
     parts.append("</svg>")
     legend = (
-        '<div class="legend muted"><span style="background:var(--dmx)"></span>used dmx'
-        '<span style="background:var(--other)"></span>didn\'t</div>'
+        '<div class="legend muted small"><span style="background:var(--dmx)"></span>used dmx'
+        '<span style="background:var(--other)"></span>other</div>'
     )
     return "".join(parts) + legend
 
 
-def _months_table(report: Report) -> str:
-    rows = []
-    for row in report.months:
-        review = ""
-        if report.has_review_times:
-            review = f"<td>{_summary(row.review_dmx)}</td><td>{_summary(row.review_other)}</td>"
-        rows.append(
-            f"<tr><td>{_e(row.month)}</td><td>{row.total}</td>"
-            f"<td>{row.dmx} ({row.share:.0%})</td>{review}</tr>"
-        )
-    review_head = (
-        "<th>Review time, dmx</th><th>Review time, others</th>" if report.has_review_times else ""
-    )
-    return (
-        '<div class="wrap"><table><thead><tr><th>Month</th><th>PRs</th><th>Used dmx</th>'
-        f"{review_head}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
-    )
-
-
-def _size_table(report: Report) -> str:
+def _by_size(report: Report) -> str:
     if not report.has_review_times:
-        return (
-            '<p class="muted">Review time needs GitHub data, which this report doesn\'t have.</p>'
-        )
+        return _muted("No review times: the report has no GitHub data.")
     if not report.by_size:
-        return (
-            '<p class="muted">No month had both PRs that used dmx and PRs that didn\'t, '
-            "so there's nothing to compare like for like.</p>"
-        )
-    rows = "".join(
-        f"<tr><td>{_e(row.bucket)}</td><td>{_summary(row.dmx)}</td>"
-        f"<td>{_summary(row.other)}</td></tr>"
-        for row in report.by_size
-    )
+        return _muted("No month in the window had both PRs that used dmx and PRs that didn't.")
+    rows = [[_e(row.bucket), _summary(row.dmx), _summary(row.other)] for row in report.by_size]
+    months = ", ".join(report.compared_months)
     coarse = (
-        '<p class="muted">Some size buckets had fewer than 5 PRs, so they\'re merged into '
-        "wider ones.</p>"
+        " Size bands with fewer than 5 PRs are merged into wider ones."
         if report.coarse_sizes
         else ""
     )
-    months = ", ".join(report.compared_months)
-    return (
-        f'<p class="muted">PRs merged in months that had both kinds: {_e(months)}. '
-        "Sizes count lines changed outside <code>.dmx/</code>: XS up to 10, S up to 100, "
-        "M up to 500, L up to 1,000, XL more.</p>"
-        f"{coarse}"
-        '<div class="wrap"><table><thead><tr><th>Size</th><th>Review time, dmx</th>'
-        f"<th>Review time, others</th></tr></thead><tbody>{rows}</tbody></table></div>"
+    return _table(["Size", "dmx", "Others"], rows) + _muted(
+        f"Months with both kinds of PR: {_e(months)}.{coarse}"
     )
 
 
-def _period_cells(period: Period | None, has_review: bool) -> list[str]:
+def _by_month(report: Report) -> str:
+    review = report.has_review_times
+    headers = ["Month", "PRs", "Used dmx"]
+    if review:
+        headers += ["Review time, dmx", "Review time, others"]
+    rows = []
+    for row in report.months:
+        cells = [_e(row.month), str(row.total), f"{row.dmx} ({row.share:.0%})"]
+        if review:
+            cells += [_summary(row.review_dmx), _summary(row.review_other)]
+        rows.append(cells)
+    return _chart(report) + _table(headers, rows, numeric=frozenset({1}))
+
+
+def _period_row(label: str, period: Period | None, review: bool) -> list[str]:
     if period is None:
-        return ["—"] * (4 if has_review else 3)
+        return [label, "—", "—"] + (["—"] if review else []) + ["—"]
     per_month = period.prs / period.months if period.months else 0
-    sizes = ", ".join(f"{b} {period.sizes[b]}" for b in SIZE_BUCKETS if period.sizes.get(b))
-    cells = [f"{period.prs} ({per_month:.1f} a month)", _e(sizes), str(period.reverted)]
-    if has_review:
-        cells.insert(1, _summary(period.review))
+    cells = [label, str(period.prs), f"{per_month:.1f}"]
+    if review:
+        cells.append(_summary(period.review))
+    cells.append(str(period.reverted))
     return cells
 
 
 def _before_after(report: Report) -> str:
     if report.adoption_at is None:
-        return '<p class="muted">No PR in this window used dmx.</p>'
-    has_review = report.has_review_times
-    head = ["", "PRs merged"]
-    if has_review:
-        head.append("Review time")
-    head += ["Sizes", "Reverted"]
-    before = _period_cells(report.before, has_review)
-    after = _period_cells(report.after, has_review)
-    head_html = "".join(f"<th>{h}</th>" for h in head)
-    return (
-        f'<p class="muted">Adoption starts with the first PR that used dmx, on '
-        f"{_date(report.adoption_at)}. After that date, PRs of both kinds are counted.</p>"
-        f'<div class="wrap"><table><thead><tr>{head_html}</tr></thead><tbody>'
-        f"<tr><td>Before</td>{''.join(f'<td>{c}</td>' for c in before)}</tr>"
-        f"<tr><td>After</td>{''.join(f'<td>{c}</td>' for c in after)}</tr>"
-        "</tbody></table></div>"
-    )
+        return _muted("No PR in the window used dmx.")
+    review = report.has_review_times
+    day = _date(report.adoption_at)
+    headers = ["", "PRs", "Per month"] + (["Review time"] if review else []) + ["Reverted"]
+    rows = [
+        _period_row(f"Before {day}", report.before, review),
+        _period_row(f"From {day}", report.after, review),
+    ]
+    return _table(headers, rows, numeric=frozenset({1, 2}))
 
 
 def _reverted(report: Report) -> str:
     items = report.reverted
     if not items:
-        return '<p class="muted">None found.</p>'
-    rows = "".join(
-        f"<tr><td>#{m.pr_number}</td><td>{_date(m.when)}</td><td>{_e(m.size)}</td>"
-        f"<td>{'yes' if m.uses_dmx else 'no'}</td></tr>"
-        for m in items
-    )
+        return ""
+    rows = [
+        [f"#{m.pr_number}", _date(m.when), _e(m.size), "yes" if m.uses_dmx else "no"] for m in items
+    ]
+    return "<h3>Reverted PRs</h3>" + _table(["PR", "Merged", "Size", "Used dmx"], rows)
+
+
+def _prs_section(report: Report) -> str:
     return (
-        '<div class="wrap"><table><thead><tr><th>PR</th><th>Merged</th><th>Size</th>'
-        f"<th>Used dmx</th></tr></thead><tbody>{rows}</tbody></table></div>"
+        "<h2>PRs, dmx and others</h2>"
+        "<h3>Review time by size</h3>"
+        f"{_by_size(report)}"
+        "<h3>By month</h3>"
+        f"{_by_month(report)}"
+        "<h3>Before and from the first PR that used dmx</h3>"
+        f"{_before_after(report)}"
+        f"{_reverted(report)}"
     )
+
+
+# ---------------------------------------------------------------------------
+# dmx tickets
+# ---------------------------------------------------------------------------
+
+_LABELS = {
+    "agent working": "Agent working",
+    "agent quiet": "Agent quiet",
+    "stalled": "Stalled",
+    "approval": "approval",
+    "failed_check": "failed check",
+    "rework_review": "rework review",
+    "rework_stopped": "rework stopped",
+    "validator_error": "validator error",
+    "error": "error",
+    "other": "other",
+}
+
+
+def _time_label(key: str) -> str:
+    if key == "waiting: between_loops":
+        return "Between loops"
+    for prefix, title in (("waiting: ", "Waiting: "), ("parked: ", "Parked: ")):
+        if key.startswith(prefix):
+            reason = key[len(prefix) :]
+            return title + _LABELS.get(reason, reason.replace("_", " "))
+    return _LABELS.get(key, key)
+
+
+def _check_label(name: str) -> str:
+    return _e(name.replace("_", " ").capitalize())
+
+
+def _time_section(section: TicketSection) -> str:
+    totals = section.totals()
+    overall = sum(totals.values()) or 1.0
+    rows = [
+        [_time_label(name), _hours(hours), f"{hours / overall:.0%}"]
+        for name, hours in sorted(totals.items(), key=lambda kv: -kv[1])
+        if hours > 0
+    ]
+    parts = ["<h2>dmx tickets: where the time went</h2>"]
+    parts.append(
+        _table(["", "Time", "Share"], rows, numeric=frozenset({1, 2}))
+        if rows
+        else _muted("No ticket in the window has a timeline.")
+    )
+    approval = section.approval_wait()
+    parts.append("<h3>Build to ready and approval wait</h3>")
+    sized, coarse = section.build_to_ready_by_size()
+    rows = [[f"Build to ready, {_e(b)}", _summary(v)] for b, v in sized]
+    rows.insert(0, ["Build to ready, all", _summary(section.build_to_ready())])
+    rows.append(["Approval wait", _summary(approval)])
+    parts.append(_table(["", ""], rows))
+    if coarse:
+        parts.append(_muted("Size bands with fewer than 5 tickets are merged into wider ones."))
+    return "\n".join(parts)
+
+
+def _quality_section(section: TicketSection) -> str:
+    setup = section.setup_checks()
+    first_pass = section.first_pass()
+    build = [c for c in first_pass if c.name not in setup]
+    others = [c for c in first_pass if c.name in setup]
+    parts = ["<h2>dmx tickets: quality</h2>", "<h3>First-pass yield, build checks</h3>"]
+    parts.append(
+        _table(
+            ["Check", "Passed first time", ""],
+            [[_check_label(c.name), f"{c.passed} of {c.total}", f"{c.rate:.0%}"] for c in build],
+            numeric=frozenset({1, 2}),
+        )
+        if build
+        else _muted("No build checks recorded.")
+    )
+    if others:
+        passed = sum(c.passed for c in others)
+        total = sum(c.total for c in others)
+        parts.append(
+            _muted(
+                f"Setup checks in the spec, plan and release loops: {passed} of {total} passed "
+                "first time."
+            )
+        )
+    reworked, rounds = section.rework()
+    conformance = ", ".join(f"{label} {n}" for label, n in sorted(section.conformance().items()))
+    rows = [
+        [
+            "Rework",
+            f"{reworked} of {len(section.tickets)} tickets"
+            + (f" · rounds {_summary(rounds, fmt=lambda v: f'{v:g}')}" if rounds.n else ""),
+        ],
+        ["Spec conformance, self-assessed", _e(conformance)],
+        ["Changes after ready", _summary(section.changes_after_ready(), fmt=_lines)],
+        ["Validation time", _summary(section.validation_time())],
+    ]
+    parts.append("<h3>Other measures</h3>")
+    parts.append(_table(["", ""], rows))
+    return "\n".join(parts)
+
+
+def _tickets_table(section: TicketSection) -> str:
+    rows = [
+        [
+            _e(t.job_id),
+            _date(t.ready),
+            _hours(t.build_to_ready),
+            _hours(t.working),
+            _hours(sum(t.waiting.values())),
+            str(t.unplanned_stops),
+            str(t.rework_rounds),
+            _e(t.conformance or "—"),
+        ]
+        for t in section.tickets
+    ]
+    table = _table(
+        ["Job", "Ready", "Build to ready", "Working", "Waiting", "Stops", "Rework", "Conformance"],
+        rows,
+    )
+    return f"<details><summary>Tickets ({len(rows)})</summary>{table}</details>"
+
+
+def _tickets_sections(report: Report) -> str:
+    section = report.inside
+    if section is None or not section.tickets:
+        return "<h2>dmx tickets</h2>" + _muted(
+            "No dmx ticket reached its ready moment in the window."
+        )
+    return "\n".join([_time_section(section), _quality_section(section), _tickets_table(section)])
+
+
+# ---------------------------------------------------------------------------
+# Notes and page
+# ---------------------------------------------------------------------------
 
 
 def _notes(report: Report) -> str:
@@ -281,46 +502,43 @@ def _notes(report: Report) -> str:
         )
     for reason, count in sorted(report.excluded.items()):
         notes.append(f"Not counted ({reason}): {count}.")
+    notes.append(
+        "A PR used dmx when it added or changed a `.dmx/jobs/` folder with a `spec.md`. "
+        "Size counts lines changed outside `.dmx/`: XS up to 10, S up to 100, M up to 500, "
+        "L up to 1,000, XL more."
+    )
+    notes.append(
+        f"Figures are p50 and p85 with N; p85 is shown from N = {MIN_N_P85}. Every value is in "
+        "the CSVs."
+    )
+    notes.append("Reverts are PRs whose merge a later commit reverted with `git revert`.")
+    section = report.inside
+    if section is not None:
+        notes.append(
+            "Build to ready runs from a ticket's first build run to its ready moment. A gap of "
+            f"more than {section.stall_minutes:g} minutes between dmx calls counts as stalled "
+            f"beyond that point, and a wait longer than {section.park_hours:g} hours as parked."
+        )
+        notes.extend(section.notes())
     notes.append("Months are in UTC.")
-    return "<ul>" + "".join(f"<li>{_text(n)}</li>" for n in notes) + "</ul>"
-
-
-_WHAT_THIS_SHOWS = (
-    "<h2>What this shows</h2>\n<ul>\n"
-    "<li>Every PR merged into an integration branch, measured the same way whether or not "
-    "it used dmx. A PR used dmx when it added or changed a <code>.dmx/jobs/</code> folder "
-    "with a <code>spec.md</code>.</li>\n"
-    "<li>It compares groups of PRs, so a difference is consistent with dmx making one, not "
-    "proof that it did. It doesn't measure hours saved per developer.</li>\n"
-    f"<li>Figures are p50 and p85 with N. Below N = {MIN_N_P85} the p85 is left out and the "
-    "values are listed instead.</li>\n</ul>"
-)
+    return (
+        '<h2>Notes</h2><ul class="small">'
+        + "".join(f"<li>{_text(n)}</li>" for n in notes)
+        + "</ul>"
+    )
 
 
 def render_html(report: Report, generated_at: datetime) -> str:
     """The report as one self-contained HTML page."""
-    prs = report.prs
-    dmx = [m for m in prs if m.uses_dmx]
     window = f"{_date(report.since)} to {_date(report.until)}"
-    tiles = [
-        _tile("PRs merged", str(len(prs)), _e(window)),
-        _tile("Used dmx", f"{report.adoption_rate:.0%}", f"{len(dmx)} of {len(prs)}"),
-        _tile("Reverted", str(len(report.reverted)), "manual reverts aren't detected"),
-    ]
-    if report.has_review_times:
-        both = report.by_size
-        sub = "like for like, by size" if both else "no month had both kinds"
-        tiles.insert(
-            2,
-            _tile(
-                "Review time, p50",
-                _hours(_overall(prs, True)) + " / " + _hours(_overall(prs, False)),
-                f"dmx / others · {sub}",
-            ),
-        )
-    title = f"dmx report — {_e(report.repo or 'repository')}"
+    title = f"dmx report: {_e(report.repo or 'repository')}"
     branches = ", ".join(report.branches) or "none"
-    branches_line = f"Integration branches: {_e(branches)} · {_e(window)}"
+    source = (
+        "PR times from GitHub"
+        if report.github is None and report.has_review_times
+        else ("no GitHub data" if report.github else "")
+    )
+    meta = " · ".join(x for x in (_e(window), f"branches: {_e(branches)}", source) if x)
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -334,31 +552,16 @@ def render_html(report: Report, generated_at: datetime) -> str:
 <body>
 <main>
 <h1>{title}</h1>
-<div class="muted">{branches_line}</div>
-<div class="tiles">{"".join(tiles)}</div>
-{_WHAT_THIS_SHOWS}
-<h2>PRs merged each month</h2>
-{_chart(report)}
-{_months_table(report)}
-<h2>dmx and other PRs, like for like</h2>
-{_size_table(report)}
-<h2>Before and after adoption</h2>
-{_before_after(report)}
-<h2>Reverted PRs</h2>
-{_reverted(report)}
-{_inside(report)}
-<h2>Notes</h2>
+<div class="muted">{meta}</div>
+{_pr_tiles(report)}
+{_ticket_tiles(report.inside)}
+{_prs_section(report)}
+{_tickets_sections(report)}
 {_notes(report)}
 </main>
 </body>
 </html>
 """
-
-
-def _overall(prs: list[Merge], uses_dmx: bool) -> float | None:
-    return summarize(
-        [m.review_hours for m in prs if m.uses_dmx is uses_dmx and m.review_hours is not None]
-    ).p50
 
 
 def render_csv(report: Report) -> str:
@@ -388,7 +591,7 @@ def render_csv(report: Report) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Inside dmx tickets (GH-176)
+# Tickets CSV (GH-176)
 # ---------------------------------------------------------------------------
 
 _REASONS = (
@@ -418,173 +621,6 @@ _TICKET_COLUMNS = (
     "conformance",
     "changes_after_ready",
 )
-
-
-def _share(value: float | None) -> str:
-    return "—" if value is None else f"{value:.0%}"
-
-
-def _table(headers: list[str], rows: list[list[str]]) -> str:
-    head = "".join(f"<th>{h}</th>" for h in headers)
-    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
-    return (
-        f'<div class="wrap"><table><thead><tr>{head}</tr></thead>'
-        f"<tbody>{body}</tbody></table></div>"
-    )
-
-
-def _muted(text: str) -> str:
-    return f'<p class="muted">{text}</p>'
-
-
-def _inside(report: Report) -> str:
-    section = report.inside
-    parts = ["<h2>Inside dmx tickets</h2>"]
-    if section is None or not section.tickets:
-        parts.append(_muted("No dmx ticket reached its ready moment in this window."))
-        notes = section.notes() if section else []
-        if notes:
-            parts.append("<ul>" + "".join(f"<li>{_text(n)}</li>" for n in notes) + "</ul>")
-        return "\n".join(parts)
-    tickets = section.tickets
-    first_pass = section.first_pass()
-    passed = sum(c.passed for c in first_pass)
-    total = sum(c.total for c in first_pass)
-    changes = section.changes_after_ready()
-    btr = section.build_to_ready()
-    approval = section.approval_wait()
-    stops = section.unplanned_per_ticket()
-    count = len(tickets)
-    parts.append(
-        _muted(
-            f"{count} ticket{'' if count == 1 else 's'} reached their ready moment in this "
-            "window. Times run from each ticket's first build run to its ready moment."
-        )
-    )
-    tiles = [
-        _tile(
-            "Build to ready, p50",
-            _hours(btr.p50),
-            f"guardrail: changes after ready, p50 {changes.p50:g} lines"
-            if changes.n and changes.p50 is not None
-            else "guardrail: reverts, above",
-        ),
-        _tile(
-            "Agent working share",
-            _share(section.agent_share()),
-            f"guardrail: {stops:.1f} unplanned stops a ticket" if stops is not None else "",
-        ),
-        _tile(
-            "Unplanned stops a ticket",
-            "—" if stops is None else f"{stops:.1f}",
-            f"guardrail: first-pass yield {passed / total:.0%}" if total else "",
-        ),
-        _tile(
-            "Approval wait, p50",
-            _hours(approval.p50),
-            f"{approval.n} approvals · guardrail: changes after ready",
-        ),
-    ]
-    parts.append(f'<div class="tiles">{"".join(tiles)}</div>')
-    parts.append(
-        "<ul>"
-        "<li>Waiting on a person isn't idle time: it often covers reviewing or fixing code.</li>"
-        "<li>Agent working time can include short questions to the developer in chat.</li>"
-        f"<li>A gap of more than {section.stall_minutes:g} minutes between dmx calls counts "
-        f"as stalled beyond that point, and a wait longer than {section.park_hours:g} hours "
-        "as parked.</li></ul>"
-    )
-
-    totals = section.totals()
-    overall = sum(totals.values()) or 1.0
-    parts.append("<h3>Where the time went</h3>")
-    time_rows = [
-        [_e(name), _hours(hours), f"{hours / overall:.0%}"]
-        for name, hours in sorted(totals.items(), key=lambda kv: -kv[1])
-        if hours > 0
-    ]
-    parts.append(
-        _table(["Category", "Time", "Share"], time_rows)
-        if time_rows
-        else _muted("No ticket in this window was recorded with a timeline.")
-    )
-
-    sized, coarse = section.build_to_ready_by_size()
-    parts.append("<h3>Build to ready, by size</h3>")
-    if coarse:
-        parts.append(_muted("Sparse size buckets are merged into wider ones."))
-    parts.append(
-        _table(["Size", "Build to ready"], [[_e(b), _summary(v)] for b, v in sized])
-        if sized
-        else _muted("No ticket could be matched to its PR.")
-    )
-
-    parts.append("<h3>First-pass yield by check</h3>")
-    parts.append(
-        _table(
-            ["Check", "Passed first time"],
-            [[_e(c.name), f"{c.passed} of {c.total} ({c.rate:.0%})"] for c in first_pass],
-        )
-        if first_pass
-        else _muted("No first evaluations recorded.")
-    )
-
-    reworked, rounds = section.rework()
-    parts.append("<h3>Rework</h3>")
-    parts.append(f"<p>{reworked} of {count} tickets needed rework. Rounds: {_counts(rounds)}.</p>")
-
-    parts.append("<h3>Spec conformance, self-assessed</h3>")
-    parts.append(
-        _muted("From each ticket's final validation report, written by the agent that did it.")
-    )
-    parts.append(
-        _table(
-            ["Verdict", "Tickets"],
-            [[_e(label), str(n)] for label, n in sorted(section.conformance().items())],
-        )
-    )
-
-    parts.append("<h3>Changes after ready</h3>")
-    parts.append(f"<p>{_counts(changes, unit='lines')}</p>")
-    parts.append("<h3>Validation time</h3>")
-    parts.append(f"<p>{_summary(section.validation_time())}</p>")
-
-    parts.append("<h3>Tickets</h3>")
-    parts.append(
-        _table(
-            ["Job", "Ready", "Build to ready", "Working", "Waiting", "Stops", "Rework"]
-            + ["Conformance"],
-            [
-                [
-                    _e(t.job_id),
-                    _date(t.ready),
-                    _hours(t.build_to_ready),
-                    _hours(t.working),
-                    _hours(sum(t.waiting.values())),
-                    str(t.unplanned_stops),
-                    str(t.rework_rounds),
-                    _e(t.conformance or "—"),
-                ]
-                for t in tickets
-            ],
-        )
-    )
-    notes = section.notes()
-    if notes:
-        parts.append("<ul>" + "".join(f"<li>{_text(n)}</li>" for n in notes) + "</ul>")
-    return "\n".join(parts)
-
-
-def _counts(summary: Summary, *, unit: str = "") -> str:
-    """A summary of counts rather than hours."""
-    if summary.n == 0:
-        return "none recorded"
-    suffix = f" {unit}" if unit else ""
-    parts = [f"p50 {summary.p50:g}{suffix}"]
-    if summary.p85 is not None:
-        parts.append(f"p85 {summary.p85:g}{suffix}")
-    parts.append(f"N {summary.n}")
-    return " · ".join(parts)
 
 
 def render_tickets_csv(report: Report) -> str:

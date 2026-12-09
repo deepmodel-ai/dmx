@@ -310,8 +310,9 @@ class TestFromGit:
         assert section.sizes == {"u-7": "S"}
         assert section.build_to_ready().p50 == pytest.approx(5.5)
         page = render_html(report, UNTIL)
-        assert "Inside dmx tickets" in page
+        assert "dmx tickets: where the time went" in page
         assert "Spec conformance, self-assessed" in page
+        assert "between_loops" not in page
         rows = render_tickets_csv(report).splitlines()
         assert len(rows) == 2 and rows[1].startswith("u-7,GH-7,")
 
@@ -358,3 +359,20 @@ class TestFromGit:
             "dmx-report-2026-06-30.csv",
             "dmx-report-2026-06-30-tickets.csv",
         ]
+
+
+def test_setup_checks_fold_into_one_line() -> None:
+    """Checks from define and ready runs aren't listed with the build checks (GH-184)."""
+    from dmx.report.inside import TicketSection  # noqa: PLC0415
+    from dmx.report.render import _quality_section  # noqa: PLC0415
+
+    story = _story()
+    spec = story.runs[0]
+    spec.data["first_validator_results"] = [{"checks": [{"name": "spec_exists", "pass": True}]}]
+    measured = measure_ticket(story, UNTIL)
+    assert measured.setup_checks == {"spec_exists"}
+    section = TicketSection(stall_minutes=120, park_hours=24, tickets=[measured])
+    html = _quality_section(section)
+    assert "Tests pass" in html
+    assert "Spec exists" not in html
+    assert "Setup checks in the spec, plan and release loops: 1 of 1 passed first time." in html

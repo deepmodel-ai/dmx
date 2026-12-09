@@ -81,6 +81,8 @@ class TicketTimes:
     approvals: int = 0
     rework_rounds: int = 0
     first_pass: list[tuple[str, bool]] = field(default_factory=list)
+    # Checks first evaluated in define or ready runs, such as spec_exists or pr_exists.
+    setup_checks: set[str] = field(default_factory=set)
     conformance: str | None = None
     scope_creep: int = 0
     regressions: int = 0
@@ -231,6 +233,8 @@ def measure_ticket(
                     if check.get("error") is True:
                         continue
                     times.first_pass.append((check["name"], bool(check.get("pass"))))
+                    if run.segment != "build":
+                        times.setup_checks.add(check["name"])
     times.conformance, times.scope_creep, times.regressions = _conformance(ticket.validation_report)
 
     if times.build_start is None or ready is None or ready <= times.build_start:
