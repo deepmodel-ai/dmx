@@ -28,7 +28,7 @@ from dmx.report.history import (
     read_history,
 )
 from dmx.report.inside import TicketSection, build_ticket_section
-from dmx.report.loops import read_loop_history
+from dmx.report.loops import TicketRecord, read_loop_history
 from dmx.report.stats import (
     COARSE_BUCKETS,
     MIN_N_PER_BUCKET,
@@ -96,6 +96,7 @@ class Report:
     before: Period | None = None
     after: Period | None = None
     inside: TicketSection | None = None
+    loop_history: list[TicketRecord] = field(default_factory=list)
 
     @property
     def prs(self) -> list[Merge]:
@@ -234,6 +235,7 @@ def build_report(
     report = compare(history, start, end)
     if history.refs:
         tickets = read_loop_history(root, history.refs, history.jobs_path, end)
+        report.loop_history = tickets
         measured = [
             measure_ticket(t, end, stall_minutes=stall_minutes, park_hours=park_hours)
             for t in tickets

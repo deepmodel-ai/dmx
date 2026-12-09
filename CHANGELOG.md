@@ -44,6 +44,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - **A reference setup** in `examples/telemetry/`: an OpenTelemetry Collector writing to ClickHouse, tables that remove duplicates by key (`dmx.events` by record `id`, `dmx.runs` by `task_id`), and a Grafana dashboard showing work in progress by state, stalled runs, waiting time by reason, and headline figures.
   - **A ticket's first run** now creates its `ticket.json` before the run's first state write, so the first record carries the ticket ID.
 
+- **(GH-178)** `dmx report --export otlp` sends the committed record to the same OpenTelemetry backend, so a dashboard has every merged ticket, including from developers without live telemetry, and the comparison of all PRs.
+  - **What it sends,** for the report's window: each committed timeline entry (`dmx.transition`) and each run's figures (`dmx.run`), identical to the live records; one `dmx.ticket` record per ticket with its raw times, checks and the PR that delivered it; and one `dmx.pr` record per PR the comparison counts. Durations go out raw, with gap lengths, so stall and park thresholds stay the dashboard's choice.
+  - **Safe to repeat.** Every record has a stable key (entry `id`, `task_id`, ticket key, repository and PR number), so exporting the same history twice adds nothing to a store that removes duplicates by key.
+  - **It fails loudly.** The command exits non-zero when any record isn't delivered, and needs the `otel` extra.
+  - **An example GitHub Actions workflow,** `examples/telemetry/dmx-export.yml`: nightly and on pushes to integration branches, with full history and the endpoint from repository secrets.
+  - **The reference setup** gains `dmx.tickets` and `dmx.prs` tables, and dashboard panels for build-to-ready time and PR review time by month, dmx and other.
+
 ### Changed
 
 - **(GH-173)** `validate` leaves loop state under `.dmx/jobs/` out of the diff it reviews, using `':(top,exclude).dmx/jobs/**/*.json'`, which also works from a monorepo subfolder. Run files committed during a ticket were part of the reviewed diff and cost tokens for nothing.

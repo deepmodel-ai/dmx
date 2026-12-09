@@ -5,7 +5,7 @@
     "dmx"
   ],
   "timezone": "browser",
-  "description": "Live view of dmx loops: work in progress, waits, stalls. From dmx.events (GH-177).",
+  "description": "dmx loops: work in progress, waits, stalls (live), and tickets and PRs (from the CI export).",
   "schemaVersion": 41,
   "version": 1,
   "refresh": "1m",
@@ -425,6 +425,102 @@
       },
       "options": {
         "showHeader": true
+      }
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "Build to ready (median)",
+      "description": "From the CI export: median time from a ticket's first build run to its ready moment, for tickets ready in the time range.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "dmx-clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 20
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "dmx-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT quantile(0.5)(dateDiff('second', build_start_at, ready_at)) AS build_to_ready\nFROM dmx.tickets FINAL\nWHERE repo IN (${repo:singlequote}) AND NOT in_flight AND build_start_at IS NOT NULL\n  AND ready_at IS NOT NULL AND $__timeFilter(ready_at)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 10,
+      "type": "barchart",
+      "title": "PR review time by month: dmx and other",
+      "description": "From the CI export: median hours from PR opened to merged, by month merged, for PRs that used dmx and those that didn't. Compare like sizes in dmx report.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "dmx-clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 18,
+        "x": 6,
+        "y": 20
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "dmx-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT formatDateTime(toStartOfMonth(merged_at), '%Y-%m') AS month,\n  round(quantileIf(0.5)(review_s, uses_dmx) / 3600, 1) AS dmx,\n  round(quantileIf(0.5)(review_s, NOT uses_dmx) / 3600, 1) AS other\nFROM dmx.prs FINAL\nWHERE repo IN (${repo:singlequote}) AND review_s IS NOT NULL AND $__timeFilter(merged_at)\nGROUP BY month\nORDER BY month"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h"
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "showValue": "auto",
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "xField": "month"
       }
     }
   ]
