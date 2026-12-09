@@ -16,7 +16,7 @@ Schema hierarchy::
       human_gate: bool
       on_complete: OnCompleteConfig
         on_failure.rework: ReworkConfig | None   — fix failed checks, then re-run
-      segment: define | build | ready | None   — for delivery metrics (GH-173)
+      segment: define | build | ready | None   — for metrics (GH-173)
       ready_after: str | None      — the skill that marks the ticket ready for its PR
 """
 
@@ -172,7 +172,7 @@ class LoopConfig(BaseModel):
     human_gate: bool = True
     on_complete: OnCompleteConfig = Field(default_factory=OnCompleteConfig)
     require_branch: RequireBranch | None = None
-    # Which part of a ticket's life this loop covers, for delivery metrics
+    # Which part of a ticket's life this loop covers, for metrics
     # (GH-173). Unset: a bundled loop's own segment, else ``build``.
     segment: Literal["define", "build", "ready"] | None = None
     # The skill that marks the ticket ready for its PR. Unset: ``create-pr``.
