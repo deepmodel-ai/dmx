@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-09
+
+**Upgrading from 0.9.1.** Nothing to run: the rules didn't change. Bump the version you pin. In a monorepo with components, `dmx report --component <id>` limits the report to one component, both CSVs gain a `components` column, and telemetry records carry `dmx.components`. If you use the reference ClickHouse schema in `examples/telemetry/`, apply the new `schema.sql`, which adds the `components` columns. Component loops named like a bundled loop, such as `ledger/spec`, now take that loop's segment unless they set their own.
+
 ### Added
 
 - **(GH-191)** Metrics by component, for monorepos. Every figure used to cover the whole repository, so teams that adopted dmx at different times were mixed together.
@@ -446,7 +450,8 @@ Projects initialized before configurable branch roles may have `.dmx/config.md` 
 - **CI** — GitHub Actions matrix: Python 3.11/3.12/3.13 × ubuntu/macos; ruff, mypy, pytest
 - **Publishing** — OIDC trusted publisher workflow on `v*` tags
 
-[Unreleased]: https://github.com/deepmodel-ai/dmx/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/deepmodel-ai/dmx/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/deepmodel-ai/dmx/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/deepmodel-ai/dmx/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/deepmodel-ai/dmx/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/deepmodel-ai/dmx/compare/v0.8.5...v0.8.6
