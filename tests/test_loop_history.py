@@ -507,3 +507,22 @@ async def test_known_timings(workspace: Path, monkeypatch: pytest.MonkeyPatch) -
     assert child["rework_parent"]["task_id"] == parent_id
     assert child["derived"]["agent_working_s"] == 180
     assert _paused_reasons(child["timeline"]) == ["approval"]
+
+
+@pytest.mark.asyncio
+async def test_first_validator_results_survive_a_later_pass(workspace: Path) -> None:
+    """First-pass yield needs the first evaluation, which later rounds replace (GH-176)."""
+    _write_loop(workspace, "challenge", _CHALLENGE.format(failure="    trigger_loop: null"))
+    _set_results(workspace, challenge_check=_fail("holds_up", "Race on refund retries"))
+    async with Client(create_app()) as client:
+        s = _Session(client, workspace)
+        await s.call("run_loop", name="challenge")
+        await s.finish("challenge", "challenged")
+        loop, task_id = _active(workspace)
+        _set_results(workspace)
+        await s.call("loop_continue")
+    state = _state(workspace, loop, task_id)
+    first = state["first_validator_results"][0]["checks"][0]
+    final = state["validator_results"][0]["checks"][0]
+    assert first == {"name": "holds_up", "pass": False}
+    assert final["pass"] is True

@@ -306,7 +306,7 @@ class TestStats:
 
 class TestOutput:
     def test_files_go_to_an_ignored_folder(self, tmp_path: Path, repo: dict[str, str]) -> None:
-        html_path, csv_path = write_report(
+        html_path, csv_path, _tickets = write_report(
             _build(tmp_path), tmp_path, today=datetime(2026, 6, 30, 12, tzinfo=UTC)
         )
         assert html_path == tmp_path / ".dmx/reports/dmx-report-2026-06-30.html"

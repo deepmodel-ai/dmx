@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from dmx.report.compare import Period, Report
     from dmx.report.history import Merge
 
-__all__ = ["REPORTS_DIR", "render_csv", "render_html", "write_report"]
+__all__ = ["REPORTS_DIR", "render_csv", "render_html", "render_tickets_csv", "write_report"]
 
 REPORTS_DIR = ".dmx/reports"
 _CSV_COLUMNS = (
@@ -103,6 +103,7 @@ body { margin:0; background:var(--bg); color:var(--fg);
 main { max-width: 960px; margin: 0 auto; padding: 32px 16px 64px; }
 h1 { font-size: 26px; margin: 0 0 4px; }
 h2 { font-size: 18px; margin: 36px 0 8px; }
+h3 { font-size: 15px; margin: 22px 0 6px; }
 p, li { max-width: 72ch; }
 .muted, .points { color: var(--muted); }
 .points { font-size: 12px; }
@@ -345,6 +346,7 @@ def render_html(report: Report, generated_at: datetime) -> str:
 {_before_after(report)}
 <h2>Reverted PRs</h2>
 {_reverted(report)}
+{_inside(report)}
 <h2>Notes</h2>
 {_notes(report)}
 </main>
@@ -385,6 +387,241 @@ def render_csv(report: Report) -> str:
     return buffer.getvalue()
 
 
+# ---------------------------------------------------------------------------
+# Inside dmx tickets (GH-176)
+# ---------------------------------------------------------------------------
+
+_REASONS = (
+    "approval",
+    "failed_check",
+    "rework_review",
+    "rework_stopped",
+    "validator_error",
+    "between_loops",
+)
+_TICKET_COLUMNS = (
+    "ticket",
+    "job_id",
+    "ready_at",
+    "ready_from_snapshot",
+    "size",
+    "build_to_ready_h",
+    "define_h",
+    "agent_working_h",
+    "agent_quiet_h",
+    "stalled_h",
+    *(f"waiting_{reason}_h" for reason in _REASONS),
+    "parked_h",
+    "unplanned_stops",
+    "approvals",
+    "rework_rounds",
+    "conformance",
+    "changes_after_ready",
+)
+
+
+def _share(value: float | None) -> str:
+    return "—" if value is None else f"{value:.0%}"
+
+
+def _table(headers: list[str], rows: list[list[str]]) -> str:
+    head = "".join(f"<th>{h}</th>" for h in headers)
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
+    return (
+        f'<div class="wrap"><table><thead><tr>{head}</tr></thead>'
+        f"<tbody>{body}</tbody></table></div>"
+    )
+
+
+def _muted(text: str) -> str:
+    return f'<p class="muted">{text}</p>'
+
+
+def _inside(report: Report) -> str:
+    section = report.inside
+    parts = ["<h2>Inside dmx tickets</h2>"]
+    if section is None or not section.tickets:
+        parts.append(_muted("No dmx ticket reached its ready moment in this window."))
+        notes = section.notes() if section else []
+        if notes:
+            parts.append("<ul>" + "".join(f"<li>{_text(n)}</li>" for n in notes) + "</ul>")
+        return "\n".join(parts)
+    tickets = section.tickets
+    first_pass = section.first_pass()
+    passed = sum(c.passed for c in first_pass)
+    total = sum(c.total for c in first_pass)
+    changes = section.changes_after_ready()
+    btr = section.build_to_ready()
+    approval = section.approval_wait()
+    stops = section.unplanned_per_ticket()
+    count = len(tickets)
+    parts.append(
+        _muted(
+            f"{count} ticket{'' if count == 1 else 's'} reached their ready moment in this "
+            "window. Times run from each ticket's first build run to its ready moment."
+        )
+    )
+    tiles = [
+        _tile(
+            "Build to ready, p50",
+            _hours(btr.p50),
+            f"guardrail: changes after ready, p50 {changes.p50:g} lines"
+            if changes.n and changes.p50 is not None
+            else "guardrail: reverts, above",
+        ),
+        _tile(
+            "Agent working share",
+            _share(section.agent_share()),
+            f"guardrail: {stops:.1f} unplanned stops a ticket" if stops is not None else "",
+        ),
+        _tile(
+            "Unplanned stops a ticket",
+            "—" if stops is None else f"{stops:.1f}",
+            f"guardrail: first-pass yield {passed / total:.0%}" if total else "",
+        ),
+        _tile(
+            "Approval wait, p50",
+            _hours(approval.p50),
+            f"{approval.n} approvals · guardrail: changes after ready",
+        ),
+    ]
+    parts.append(f'<div class="tiles">{"".join(tiles)}</div>')
+    parts.append(
+        "<ul>"
+        "<li>Waiting on a person isn't idle time: it often covers reviewing or fixing code.</li>"
+        "<li>Agent working time can include short questions to the developer in chat.</li>"
+        f"<li>A gap of more than {section.stall_minutes:g} minutes between dmx calls counts "
+        f"as stalled beyond that point, and a wait longer than {section.park_hours:g} hours "
+        "as parked.</li></ul>"
+    )
+
+    totals = section.totals()
+    overall = sum(totals.values()) or 1.0
+    parts.append("<h3>Where the time went</h3>")
+    time_rows = [
+        [_e(name), _hours(hours), f"{hours / overall:.0%}"]
+        for name, hours in sorted(totals.items(), key=lambda kv: -kv[1])
+        if hours > 0
+    ]
+    parts.append(
+        _table(["Category", "Time", "Share"], time_rows)
+        if time_rows
+        else _muted("No ticket in this window was recorded with a timeline.")
+    )
+
+    sized, coarse = section.build_to_ready_by_size()
+    parts.append("<h3>Build to ready, by size</h3>")
+    if coarse:
+        parts.append(_muted("Sparse size buckets are merged into wider ones."))
+    parts.append(
+        _table(["Size", "Build to ready"], [[_e(b), _summary(v)] for b, v in sized])
+        if sized
+        else _muted("No ticket could be matched to its PR.")
+    )
+
+    parts.append("<h3>First-pass yield by check</h3>")
+    parts.append(
+        _table(
+            ["Check", "Passed first time"],
+            [[_e(c.name), f"{c.passed} of {c.total} ({c.rate:.0%})"] for c in first_pass],
+        )
+        if first_pass
+        else _muted("No first evaluations recorded.")
+    )
+
+    reworked, rounds = section.rework()
+    parts.append("<h3>Rework</h3>")
+    parts.append(f"<p>{reworked} of {count} tickets needed rework. Rounds: {_counts(rounds)}.</p>")
+
+    parts.append("<h3>Spec conformance, self-assessed</h3>")
+    parts.append(
+        _muted("From each ticket's final validation report, written by the agent that did it.")
+    )
+    parts.append(
+        _table(
+            ["Verdict", "Tickets"],
+            [[_e(label), str(n)] for label, n in sorted(section.conformance().items())],
+        )
+    )
+
+    parts.append("<h3>Changes after ready</h3>")
+    parts.append(f"<p>{_counts(changes, unit='lines')}</p>")
+    parts.append("<h3>Validation time</h3>")
+    parts.append(f"<p>{_summary(section.validation_time())}</p>")
+
+    parts.append("<h3>Tickets</h3>")
+    parts.append(
+        _table(
+            ["Job", "Ready", "Build to ready", "Working", "Waiting", "Stops", "Rework"]
+            + ["Conformance"],
+            [
+                [
+                    _e(t.job_id),
+                    _date(t.ready),
+                    _hours(t.build_to_ready),
+                    _hours(t.working),
+                    _hours(sum(t.waiting.values())),
+                    str(t.unplanned_stops),
+                    str(t.rework_rounds),
+                    _e(t.conformance or "—"),
+                ]
+                for t in tickets
+            ],
+        )
+    )
+    notes = section.notes()
+    if notes:
+        parts.append("<ul>" + "".join(f"<li>{_text(n)}</li>" for n in notes) + "</ul>")
+    return "\n".join(parts)
+
+
+def _counts(summary: Summary, *, unit: str = "") -> str:
+    """A summary of counts rather than hours."""
+    if summary.n == 0:
+        return "none recorded"
+    suffix = f" {unit}" if unit else ""
+    parts = [f"p50 {summary.p50:g}{suffix}"]
+    if summary.p85 is not None:
+        parts.append(f"p85 {summary.p85:g}{suffix}")
+    parts.append(f"N {summary.n}")
+    return " · ".join(parts)
+
+
+def render_tickets_csv(report: Report) -> str:
+    """One row per dmx ticket that reached its ready moment."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(_TICKET_COLUMNS)
+    section = report.inside
+    for t in section.tickets if section else []:
+        writer.writerow(
+            [
+                t.key,
+                t.job_id,
+                _stamp(t.ready),
+                "yes" if t.ready_from_snapshot else "no",
+                section.sizes.get(t.key, "") if section else "",
+                _round(t.build_to_ready),
+                _round(t.define),
+                _round(t.working),
+                _round(t.quiet),
+                _round(t.stalled),
+                *(_round(t.waiting.get(reason, 0.0)) for reason in _REASONS),
+                _round(sum(t.parked.values())),
+                t.unplanned_stops,
+                t.approvals,
+                t.rework_rounds,
+                t.conformance or "",
+                section.changes_after.get(t.key, "") if section else "",
+            ]
+        )
+    return buffer.getvalue()
+
+
+def _round(value: float | None) -> str:
+    return "" if value is None else f"{value:.2f}"
+
+
 def write_report(
     report: Report,
     root: Path,
@@ -392,8 +629,11 @@ def write_report(
     out: Path | None = None,
     csv_path: Path | None = None,
     today: datetime | None = None,
-) -> tuple[Path, Path]:
-    """Write the HTML and CSV, by default to ``.dmx/reports/``. Returns both paths."""
+) -> tuple[Path, Path, Path]:
+    """Write the HTML, the PR CSV and the tickets CSV, by default to ``.dmx/reports/``.
+
+    The tickets CSV sits next to the PR CSV, named ``<name>-tickets.csv``.
+    """
     now = today or datetime.now(UTC)
     name = f"dmx-report-{now.astimezone().strftime('%Y-%m-%d')}"
     folder = root / REPORTS_DIR
@@ -408,4 +648,6 @@ def write_report(
     csv_file.parent.mkdir(parents=True, exist_ok=True)
     html_path.write_text(render_html(report, now), encoding="utf-8")
     csv_file.write_text(render_csv(report), encoding="utf-8")
-    return html_path, csv_file
+    tickets_file = csv_file.with_name(f"{csv_file.stem}-tickets.csv")
+    tickets_file.write_text(render_tickets_csv(report), encoding="utf-8")
+    return html_path, csv_file, tickets_file

@@ -19,7 +19,16 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from dmx.report.history import GitHubPull, History, Merge, fetch_github_pulls, read_history
+from dmx.report.history import (
+    GitHubPull,
+    History,
+    Merge,
+    fetch_changes_after,
+    fetch_github_pulls,
+    read_history,
+)
+from dmx.report.inside import TicketSection, build_ticket_section
+from dmx.report.loops import read_loop_history
 from dmx.report.stats import (
     COARSE_BUCKETS,
     MIN_N_PER_BUCKET,
@@ -28,6 +37,7 @@ from dmx.report.stats import (
     coarse_bucket,
     summarize,
 )
+from dmx.report.tickets import DEFAULT_PARK_HOURS, DEFAULT_STALL_MINUTES, measure_ticket
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -85,6 +95,7 @@ class Report:
     adoption_at: datetime | None = None
     before: Period | None = None
     after: Period | None = None
+    inside: TicketSection | None = None
 
     @property
     def prs(self) -> list[Merge]:
@@ -205,13 +216,36 @@ def build_report(
     until: datetime | None = None,
     fetch_pulls: Callable[[str, str, list[int]], tuple[dict[int, GitHubPull], str | None]]
     | None = fetch_github_pulls,
+    fetch_changes: Callable[[str, str, str, str], int | None] | None = fetch_changes_after,
+    stall_minutes: float = DEFAULT_STALL_MINUTES,
+    park_hours: float = DEFAULT_PARK_HOURS,
 ) -> Report:
     """Read the repo's history and build the report.
 
     *until* defaults to now and *since* to :data:`DEFAULT_WINDOW_DAYS` before
-    *until*. *fetch_pulls* reads PR details from GitHub; ``None`` skips it.
+    *until*. *fetch_pulls* reads PR details from GitHub and *fetch_changes*
+    the lines changed after a ticket's ready moment; ``None`` skips either.
+    The stall and park thresholds only change how dmx tickets' time is
+    split (GH-176).
     """
     end = until or datetime.now(UTC)
     start = since or end - timedelta(days=DEFAULT_WINDOW_DAYS)
     history = read_history(root, start, end, fetch_pulls=fetch_pulls)
-    return compare(history, start, end)
+    report = compare(history, start, end)
+    if history.refs:
+        tickets = read_loop_history(root, history.refs, history.jobs_path, end)
+        measured = [
+            measure_ticket(t, end, stall_minutes=stall_minutes, park_hours=park_hours)
+            for t in tickets
+        ]
+        report.inside = build_ticket_section(
+            measured,
+            history.merges,
+            start,
+            end,
+            repo=history.repo,
+            stall_minutes=stall_minutes,
+            park_hours=park_hours,
+            fetch_changes=fetch_changes if fetch_pulls is not None else None,
+        )
+    return report
