@@ -51,7 +51,7 @@ def _records(exporter: InMemoryLogRecordExporter, event: str) -> list[dict[str, 
 
 
 def _live(root: Path) -> None:
-    (root / ".dmx").mkdir(exist_ok=True)
+    (root / ".dmx").mkdir(parents=True, exist_ok=True)
     (root / ".dmx" / "config.md").write_text(LIVE_CONFIG, encoding="utf-8")
 
 
@@ -257,8 +257,9 @@ _DRIVE = textwrap.dedent(
     {prelude}
     from dmx.loop_state import write_initial_state, write_state
     root = Path(sys.argv[1])
-    start = time.monotonic()
+    # The first write sets up the SDK, if telemetry is on; time the rest.
     write_initial_state(root, "dev", "GH-1", "task-x", ["implement"], {{"status": "running"}})
+    start = time.monotonic()
     for n in range(20):
         write_state(root, "GH-1", "dev", "task-x", {{"status": "paused" if n % 2 else "running"}})
     print(round(time.monotonic() - start, 3))
@@ -305,11 +306,17 @@ def _closed_port() -> int:
 
 
 def test_an_unreachable_endpoint_does_not_slow_a_loop(tmp_path: Path) -> None:
-    _live(tmp_path)
+    off = tmp_path / "off"
+    (off / ".dmx").mkdir(parents=True)
+    (off / ".dmx" / "config.md").write_text("branch_base: main\n", encoding="utf-8")
+    baseline, _ = _drive(off)
+
+    live = tmp_path / "live"
+    _live(live)
     port = _closed_port()
     start = time.monotonic()
     seconds, imported = _drive(
-        tmp_path,
+        live,
         env={
             "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{port}",
             "OTEL_EXPORTER_OTLP_TIMEOUT": "2",
@@ -317,7 +324,9 @@ def test_an_unreachable_endpoint_does_not_slow_a_loop(tmp_path: Path) -> None:
     )
     total = time.monotonic() - start
     assert imported
-    assert seconds < 2.0  # 21 state writes, none waiting on the endpoint
+    # 20 state writes, none waiting on the endpoint: each export attempt
+    # takes about 2 seconds to fail, so waiting on even one would show.
+    assert seconds < baseline + 1.0
     assert total < 30  # and the process still exits
 
 
