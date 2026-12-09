@@ -11,6 +11,9 @@
 --   for 30 days. Heartbeats carry the run's agent time; transitions don't.
 -- dmx.runs: each run's latest status and agent time, keyed by task_id.
 --
+-- Every table has components: in a monorepo, the components a record is
+-- about (GH-191). Filter with hasAny(components, [...]).
+--
 -- From the CI export (dmx report --export otlp) only:
 -- dmx.tickets: one row per ticket, keyed by ticket_key, latest export wins.
 -- dmx.prs: one row per PR the repository comparison counts, keyed by PR number.
@@ -34,7 +37,8 @@ CREATE TABLE IF NOT EXISTS dmx.events
     status LowCardinality(String),
     dmx_version LowCardinality(String),
     agent_working_s Nullable(Float64),
-    gaps_min Array(Float64)
+    gaps_min Array(Float64),
+    components Array(String)
 )
 ENGINE = ReplacingMergeTree
 ORDER BY id
@@ -53,7 +57,8 @@ CREATE TABLE IF NOT EXISTS dmx.runs
     status LowCardinality(String),
     dmx_version LowCardinality(String),
     agent_working_s Nullable(Float64),
-    gaps_min Array(Float64)
+    gaps_min Array(Float64),
+    components Array(String)
 )
 ENGINE = ReplacingMergeTree(at)
 ORDER BY task_id;
@@ -85,7 +90,8 @@ CREATE TABLE IF NOT EXISTS dmx.tickets
     size LowCardinality(String),
     lines Nullable(UInt32),
     files Nullable(UInt32),
-    changes_after_ready Nullable(Int64)
+    changes_after_ready Nullable(Int64),
+    components Array(String)
 )
 ENGINE = ReplacingMergeTree(exported_at)
 ORDER BY (repo, ticket_key);
@@ -104,7 +110,8 @@ CREATE TABLE IF NOT EXISTS dmx.prs
     files UInt32,
     size LowCardinality(String),
     uses_dmx Bool,
-    reverted Bool
+    reverted Bool,
+    components Array(String)
 )
 ENGINE = ReplacingMergeTree(exported_at)
 ORDER BY (repo, pr_number);
@@ -129,7 +136,9 @@ SELECT
     LogAttributes['dmx.version'] AS dmx_version,
     toFloat64OrNull(LogAttributes['dmx.agent_working_s']) AS agent_working_s,
     JSONExtract(if(LogAttributes['dmx.gaps_min'] = '', '[]', LogAttributes['dmx.gaps_min']),
-                'Array(Float64)') AS gaps_min
+                'Array(Float64)') AS gaps_min,
+    JSONExtract(if(LogAttributes['dmx.components'] = '', '[]', LogAttributes['dmx.components']),
+                'Array(String)') AS components
 FROM dmx.otel_logs
 WHERE ServiceName = 'dmx' AND EventName IN ('dmx.transition', 'dmx.heartbeat')
   AND LogAttributes['dmx.id'] != '';
@@ -148,7 +157,9 @@ SELECT
     LogAttributes['dmx.version'] AS dmx_version,
     toFloat64OrNull(LogAttributes['dmx.agent_working_s']) AS agent_working_s,
     JSONExtract(if(LogAttributes['dmx.gaps_min'] = '', '[]', LogAttributes['dmx.gaps_min']),
-                'Array(Float64)') AS gaps_min
+                'Array(Float64)') AS gaps_min,
+    JSONExtract(if(LogAttributes['dmx.components'] = '', '[]', LogAttributes['dmx.components']),
+                'Array(String)') AS components
 FROM dmx.otel_logs
 WHERE ServiceName = 'dmx' AND EventName = 'dmx.run' AND LogAttributes['dmx.task_id'] != '';
 
@@ -179,7 +190,9 @@ SELECT
     LogAttributes['dmx.size'] AS size,
     toUInt32OrNull(LogAttributes['dmx.lines']) AS lines,
     toUInt32OrNull(LogAttributes['dmx.files']) AS files,
-    toInt64OrNull(LogAttributes['dmx.changes_after_ready']) AS changes_after_ready
+    toInt64OrNull(LogAttributes['dmx.changes_after_ready']) AS changes_after_ready,
+    JSONExtract(if(LogAttributes['dmx.components'] = '', '[]', LogAttributes['dmx.components']),
+                'Array(String)') AS components
 FROM dmx.otel_logs
 WHERE ServiceName = 'dmx' AND EventName = 'dmx.ticket' AND LogAttributes['dmx.ticket_key'] != '';
 
@@ -197,7 +210,9 @@ SELECT
     toUInt32OrZero(LogAttributes['dmx.files']) AS files,
     LogAttributes['dmx.size'] AS size,
     LogAttributes['dmx.uses_dmx'] = 'true' AS uses_dmx,
-    LogAttributes['dmx.reverted'] = 'true' AS reverted
+    LogAttributes['dmx.reverted'] = 'true' AS reverted,
+    JSONExtract(if(LogAttributes['dmx.components'] = '', '[]', LogAttributes['dmx.components']),
+                'Array(String)') AS components
 FROM dmx.otel_logs
 WHERE ServiceName = 'dmx' AND EventName = 'dmx.pr' AND LogAttributes['dmx.pr_number'] != '';
 
@@ -222,7 +237,9 @@ SELECT
     LogAttributes['dmx.version'] AS dmx_version,
     toFloat64OrNull(LogAttributes['dmx.agent_working_s']) AS agent_working_s,
     JSONExtract(if(LogAttributes['dmx.gaps_min'] = '', '[]', LogAttributes['dmx.gaps_min']),
-                'Array(Float64)') AS gaps_min
+                'Array(Float64)') AS gaps_min,
+    JSONExtract(if(LogAttributes['dmx.components'] = '', '[]', LogAttributes['dmx.components']),
+                'Array(String)') AS components
 FROM dmx.otel_logs
 WHERE ServiceName = 'dmx' AND EventName IN ('dmx.transition', 'dmx.heartbeat')
   AND LogAttributes['dmx.id'] != '';
@@ -241,7 +258,9 @@ SELECT
     LogAttributes['dmx.version'] AS dmx_version,
     toFloat64OrNull(LogAttributes['dmx.agent_working_s']) AS agent_working_s,
     JSONExtract(if(LogAttributes['dmx.gaps_min'] = '', '[]', LogAttributes['dmx.gaps_min']),
-                'Array(Float64)') AS gaps_min
+                'Array(Float64)') AS gaps_min,
+    JSONExtract(if(LogAttributes['dmx.components'] = '', '[]', LogAttributes['dmx.components']),
+                'Array(String)') AS components
 FROM dmx.otel_logs
 WHERE ServiceName = 'dmx' AND EventName = 'dmx.run' AND LogAttributes['dmx.task_id'] != '';
 
@@ -272,7 +291,9 @@ SELECT
     LogAttributes['dmx.size'] AS size,
     toUInt32OrNull(LogAttributes['dmx.lines']) AS lines,
     toUInt32OrNull(LogAttributes['dmx.files']) AS files,
-    toInt64OrNull(LogAttributes['dmx.changes_after_ready']) AS changes_after_ready
+    toInt64OrNull(LogAttributes['dmx.changes_after_ready']) AS changes_after_ready,
+    JSONExtract(if(LogAttributes['dmx.components'] = '', '[]', LogAttributes['dmx.components']),
+                'Array(String)') AS components
 FROM dmx.otel_logs
 WHERE ServiceName = 'dmx' AND EventName = 'dmx.ticket' AND LogAttributes['dmx.ticket_key'] != '';
 
@@ -290,6 +311,8 @@ SELECT
     toUInt32OrZero(LogAttributes['dmx.files']) AS files,
     LogAttributes['dmx.size'] AS size,
     LogAttributes['dmx.uses_dmx'] = 'true' AS uses_dmx,
-    LogAttributes['dmx.reverted'] = 'true' AS reverted
+    LogAttributes['dmx.reverted'] = 'true' AS reverted,
+    JSONExtract(if(LogAttributes['dmx.components'] = '', '[]', LogAttributes['dmx.components']),
+                'Array(String)') AS components
 FROM dmx.otel_logs
 WHERE ServiceName = 'dmx' AND EventName = 'dmx.pr' AND LogAttributes['dmx.pr_number'] != '';

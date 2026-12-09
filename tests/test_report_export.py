@@ -130,7 +130,9 @@ def test_records_match_live_telemetry(tmp_path: Path, live_exported: Any) -> Non
     job = root / ".dmx/jobs/GH-3"
     job.mkdir(parents=True)
     (job / "ticket.json").write_text('{"ticket_uuid": "u-3"}', encoding="utf-8")
-    (job / "spec.md").write_text("# Spec\n", encoding="utf-8")
+    (job / "spec.md").write_text(
+        "---\nticket: GH-3\ncomponents: [ledger]\n---\n# Spec\n", encoding="utf-8"
+    )
     state = {"status": "running", "segment": "build", "client": "cursor"}
     write_initial_state(root, "dev", "GH-3", "t-3", ["implement"], state)
     write_state(root, "GH-3", "dev", "t-3", {"status": "paused"}, reason="approval")
@@ -141,9 +143,10 @@ def test_records_match_live_telemetry(tmp_path: Path, live_exported: Any) -> Non
     live: dict[tuple[str, str], dict[str, Any]] = {}
     for data in live_exported.get_finished_logs():
         record = data.log_record
-        attributes = dict(record.attributes or {})
-        if "dmx.gaps_min" in attributes:
-            attributes["dmx.gaps_min"] = list(attributes["dmx.gaps_min"])
+        # The SDK keeps sequences as tuples; the export builds lists.
+        attributes = {
+            k: list(v) if isinstance(v, tuple) else v for k, v in (record.attributes or {}).items()
+        }
         live[(record.event_name, _key(record.event_name, attributes))] = attributes
 
     report = build_report(
@@ -159,6 +162,7 @@ def test_records_match_live_telemetry(tmp_path: Path, live_exported: Any) -> Non
         if name in {telemetry.EVENT_TRANSITION, telemetry.EVENT_RUN}
     }
     assert len(exported) == 4  # three transitions and the run
+    assert all(a["dmx.components"] == ["ledger"] for a in exported.values())
     for key, attributes in exported.items():
         assert attributes == live[key], key
 

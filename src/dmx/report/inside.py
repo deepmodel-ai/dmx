@@ -201,6 +201,7 @@ def build_ticket_section(
             continue
         section.sizes[t.key] = merge.size
         section.delivered_by[t.key] = merge
+        t.components = sorted(set(t.components) | set(merge.components))
         if fetch_changes and origin and t.ready_sha and merge.head_oid:
             changed = fetch_changes(origin[0], origin[1], t.ready_sha, merge.head_oid)
             if changed is not None:

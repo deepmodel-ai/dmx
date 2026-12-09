@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from dmx.components import load_components
 from dmx.report.history import (
     GitHubPull,
     History,
@@ -99,6 +100,8 @@ class Report:
     after: Period | None = None
     inside: TicketSection | None = None
     loop_history: list[TicketRecord] = field(default_factory=list)
+    # The components the report is limited to, or empty for the whole repo (GH-191).
+    components: list[str] = field(default_factory=list)
 
     @property
     def prs(self) -> list[Merge]:
@@ -224,6 +227,7 @@ def build_report(
     | None = list_merged_pulls,
     stall_minutes: float = DEFAULT_STALL_MINUTES,
     park_hours: float = DEFAULT_PARK_HOURS,
+    components: list[str] | None = None,
 ) -> Report:
     """Read the repo's history and build the report.
 
@@ -231,12 +235,20 @@ def build_report(
     *until*. *fetch_pulls* reads PR details from GitHub and *fetch_changes*
     the lines changed after a ticket's ready moment; ``None`` skips either.
     The stall and park thresholds only change how dmx tickets' time is
-    split (GH-176).
+    split (GH-176). *components* limits the report to PRs and tickets that
+    touched any of them (GH-191); an unknown id raises ``RuntimeError``.
     """
     end = until or datetime.now(UTC)
     start = since or end - timedelta(days=DEFAULT_WINDOW_DAYS)
     history = read_history(root, start, end, fetch_pulls=fetch_pulls, list_pulls=list_pulls)
+    wanted = sorted(set(components or []))
+    if wanted:
+        _check_components(root, history, wanted)
+    all_merges = list(history.merges)
+    if wanted:
+        history.merges = [m for m in all_merges if set(m.components) & set(wanted)]
     report = compare(history, start, end)
+    report.components = wanted
     if history.refs:
         tickets = read_loop_history(root, history.refs, history.jobs_path, end)
         report.loop_history = tickets
@@ -244,9 +256,10 @@ def build_report(
             measure_ticket(t, end, stall_minutes=stall_minutes, park_hours=park_hours)
             for t in tickets
         ]
-        report.inside = build_ticket_section(
+        # Linked against every merge, so a ticket gets its PR's components first.
+        section = build_ticket_section(
             measured,
-            history.merges,
+            all_merges,
             start,
             end,
             repo=history.repo,
@@ -254,4 +267,29 @@ def build_report(
             park_hours=park_hours,
             fetch_changes=fetch_changes if fetch_pulls is not None else None,
         )
+        if wanted:
+            _limit_tickets(section, set(wanted))
+            kept = {t.key for t in (*section.tickets, *section.open_tickets)}
+            report.loop_history = [t for t in tickets if t.key in kept]
+        report.inside = section
     return report
+
+
+def _check_components(root: Path, history: History, wanted: list[str]) -> None:
+    current = load_components(root).ids
+    if not current and not history.has_components:
+        raise RuntimeError(
+            "This repo has no components (`.dmx/components/`), so --component doesn't apply."
+        )
+    known = set(current) | {c for m in history.merges for c in m.components}
+    unknown = [c for c in wanted if c not in known]
+    if unknown:
+        raise RuntimeError(
+            f"Unknown component: {', '.join(unknown)}. Components: {', '.join(sorted(known))}."
+        )
+
+
+def _limit_tickets(section: TicketSection, wanted: set[str]) -> None:
+    section.tickets = [t for t in section.tickets if set(t.components) & wanted]
+    section.open_tickets = [t for t in section.open_tickets if set(t.components) & wanted]
+    section.in_flight = len(section.open_tickets)

@@ -84,7 +84,7 @@ def _run_records(
     uuid = None if ticket.legacy else ticket.key
     records: list[Record] = []
     for run in ticket.runs:
-        identity = telemetry.identity_attributes(repo, uuid, run.data)
+        identity = telemetry.identity_attributes(repo, uuid, run.data, ticket.spec_components)
         sent = False
         for entry in run.timeline:
             at = parse_time(entry.get("at"))
@@ -131,6 +131,8 @@ def _ticket_attributes(
         _put(attributes, "dmx.lines", delivery.lines)
         _put(attributes, "dmx.files", delivery.files)
     _put(attributes, "dmx.changes_after_ready", changes_after)
+    if t.components:
+        attributes["dmx.components"] = list(t.components)
     return attributes
 
 
@@ -149,6 +151,8 @@ def _pr_attributes(merge: Merge, repo: str | None) -> dict[str, Any]:
     _put(attributes, "dmx.size", merge.size)
     _put(attributes, "dmx.uses_dmx", merge.uses_dmx)
     _put(attributes, "dmx.reverted", merge.reverted)
+    if merge.components:
+        attributes["dmx.components"] = list(merge.components)
     return attributes
 
 

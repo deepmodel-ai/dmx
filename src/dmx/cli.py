@@ -335,6 +335,12 @@ def _parse_date(_ctx: click.Context, _param: click.Parameter, value: str | None)
     help="Hours after which a wait on a person counts as parked.",
 )
 @click.option(
+    "--component",
+    "components",
+    multiple=True,
+    help="Only PRs and tickets that touched this component (repeat for more than one).",
+)
+@click.option(
     "--export",
     "export_to",
     type=click.Choice(["otlp"]),
@@ -356,6 +362,7 @@ def report(
     csv_path: Path | None,
     stall_minutes: float,
     park_hours: float,
+    components: tuple[str, ...],
     export_to: str | None,
     workspace_root: Path | None,
 ) -> None:
@@ -375,7 +382,12 @@ def report(
     end = until + timedelta(days=1) - timedelta(seconds=1) if until else None
     try:
         built = build_report(
-            root, since=since, until=end, stall_minutes=stall_minutes, park_hours=park_hours
+            root,
+            since=since,
+            until=end,
+            stall_minutes=stall_minutes,
+            park_hours=park_hours,
+            components=list(components),
         )
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc

@@ -44,6 +44,7 @@ _CSV_COLUMNS = (
     "uses_dmx",
     "reverted",
     "excluded",
+    "components",
 )
 
 
@@ -530,6 +531,13 @@ def _notes(report: Report) -> str:
             f"beyond that point, and a wait longer than {section.park_hours:g} hours as parked."
         )
         notes.extend(section.notes())
+    if report.components:
+        notes.append(
+            f"Limited to {', '.join(f'`{c}`' for c in report.components)}. A PR belongs to a "
+            "component when it changed a file under that component's `paths`, using the "
+            "`component.yaml` files as of the merge. A ticket belongs to it when its spec lists "
+            "it, a component loop of it ran for the ticket, or the ticket's PR touched it."
+        )
     notes.append("Months are in UTC.")
     return (
         '<h2>Notes</h2><ul class="small">'
@@ -548,7 +556,8 @@ def render_html(report: Report, generated_at: datetime) -> str:
         if report.github is None and report.has_review_times
         else ("no GitHub data" if report.github else "")
     )
-    meta = " · ".join(x for x in (_e(window), f"branches: {_e(branches)}", source) if x)
+    scope = f"components: {_e(', '.join(report.components))}" if report.components else ""
+    meta = " · ".join(x for x in (_e(window), f"branches: {_e(branches)}", scope, source) if x)
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -595,6 +604,7 @@ def render_csv(report: Report) -> str:
                 "yes" if m.uses_dmx else "no",
                 "yes" if m.reverted else "no",
                 m.excluded or "",
+                ";".join(m.components),
             ]
         )
     return buffer.getvalue()
@@ -630,6 +640,7 @@ _TICKET_COLUMNS = (
     "rework_rounds",
     "conformance",
     "changes_after_ready",
+    "components",
 )
 
 
@@ -659,6 +670,7 @@ def render_tickets_csv(report: Report) -> str:
                 t.rework_rounds,
                 t.conformance or "",
                 section.changes_after.get(t.key, "") if section else "",
+                ";".join(t.components),
             ]
         )
     return buffer.getvalue()

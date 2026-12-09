@@ -165,6 +165,23 @@ def test_run_figures_go_with_each_transition(
     assert last["_timestamp"] == transition["_timestamp"]
 
 
+def test_components_come_from_the_spec_and_component_loops(
+    tmp_path: Path, exported: InMemoryLogRecordExporter
+) -> None:
+    """GH-191: records say which components they're about."""
+    _live(tmp_path)
+    job = tmp_path / ".dmx" / "jobs" / "GH-9"
+    job.mkdir(parents=True)
+    (job / "spec.md").write_text("---\ncomponents: [payments]\n---\n", encoding="utf-8")
+    write_initial_state(
+        tmp_path, "ledger/backfill", "GH-9", "task-c", ["implement"], {"status": "running"}
+    )
+    write_initial_state(tmp_path, "dev", "GH-9", "task-e", ["implement"], {"status": "running"})
+    sent = {r["dmx.task_id"]: r for r in _records(exported, telemetry.EVENT_TRANSITION)}
+    assert list(sent["task-c"]["dmx.components"]) == ["ledger", "payments"]
+    assert list(sent["task-e"]["dmx.components"]) == ["payments"]
+
+
 def test_nothing_private_is_sent(tmp_path: Path, exported: InMemoryLogRecordExporter) -> None:
     _live(tmp_path)
     write_initial_state(

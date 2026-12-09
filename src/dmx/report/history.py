@@ -18,6 +18,9 @@ For each PR this reads:
 - **uses dmx:** whether it added or changed a ``.dmx/jobs/`` folder that has
   a ``spec.md``, or ``.dmx/spec.md``, where dmx kept a ticket's spec before
   0.6. A PR that only deletes job folders (pruning) doesn't count;
+- **components:** in a repo with components, the ones whose ``paths``
+  match a file the merge changed, using the ``component.yaml`` files as of
+  that merge (GH-191);
 - **reverted:** whether a later commit on an integration branch says
   ``This reverts commit <sha>`` for its merge;
 - **excluded:** bot authors, and merges between integration, release and
@@ -41,6 +44,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from dmx.branch_roles import base_alternates
+from dmx.components import COMPONENT_FILE, ComponentSet, components_from_texts
 from dmx.report.stats import size_bucket
 
 if TYPE_CHECKING:
@@ -110,6 +114,9 @@ class Merge:
     dmx_folders: list[str] = field(default_factory=list)
     # Used dmx through ``.dmx/spec.md``, from before job folders: no ticket link.
     old_layout: bool = False
+    # The commit the merge is measured against: its first parent.
+    parent: str = ""
+    components: list[str] = field(default_factory=list)
     head_oid: str = ""
     opened_at: datetime | None = None
     merged_at: datetime | None = None
@@ -143,6 +150,8 @@ class History:
     jobs_path: str = ".dmx/jobs"
     github: str | None = None
     notes: list[str] = field(default_factory=list)
+    # Whether any merge in the window had ``.dmx/components/`` (GH-191).
+    has_components: bool = False
 
 
 def _git(root: Path, *args: str) -> str:
@@ -652,6 +661,7 @@ def read_history(
                 second_parent=parents[1] if len(parents) > 1 else None,
                 dmx_folders=folders,
                 old_layout=old_layout,
+                parent=parents[0],
             )
             if merge.pr_number is None:
                 merge.excluded = EXCLUDED_NO_PR
@@ -668,6 +678,11 @@ def read_history(
             root, history, refs, origin, since, until, seen, dmx_path, jobs_path, list_pulls
         )
 
+    at = ComponentsAt(root, dmx_path)
+    for merge in history.merges:
+        merge.components = at.touched(merge.parent, merge.sha, prefix, dmx_path)
+    history.has_components = at.seen_any
+
     reverted = _reverted_shas(root, list(refs.values()), until)
     for merge in history.merges:
         merge.reverted = any(merge.sha.startswith(short) for short in reverted)
@@ -675,6 +690,67 @@ def read_history(
     _add_github(history, origin, is_branch_line, fetch_pulls)
     history.merges.sort(key=lambda m: (m.when, m.sha))
     return history
+
+
+class ComponentsAt:
+    """The repo's components as of a commit, read from git (GH-191).
+
+    Parsed once for each distinct ``.dmx/components`` tree, so a long history
+    with a handful of component changes reads only a handful of trees.
+    """
+
+    def __init__(self, root: Path, dmx_path: str) -> None:
+        self.root = root
+        self.dmx_path = dmx_path
+        self.seen_any = False
+        self._by_tree: dict[str, ComponentSet] = {}
+
+    def at(self, sha: str) -> ComponentSet:
+        try:
+            tree = _git(
+                self.root, "rev-parse", "--verify", "--quiet", f"{sha}:{self.dmx_path}/components"
+            )
+        except RuntimeError:
+            return ComponentSet()
+        tree = tree.strip()
+        if not tree:
+            return ComponentSet()
+        cached = self._by_tree.get(tree)
+        if cached is not None:
+            return cached
+        texts: list[tuple[str, str | Exception]] = []
+        for line in _git(self.root, "ls-tree", tree).splitlines():
+            meta, _, name = line.partition("\t")
+            if meta.split()[1:2] != ["tree"]:
+                continue
+            try:
+                texts.append(
+                    (name, _git(self.root, "cat-file", "-p", f"{tree}:{name}/{COMPONENT_FILE}"))
+                )
+            except RuntimeError:
+                continue  # a folder without component.yaml isn't a component
+        found = components_from_texts(texts)
+        self._by_tree[tree] = found
+        return found
+
+    def touched(self, parent: str, sha: str, prefix: str, dmx_path: str) -> list[str]:
+        """Ids of the components whose ``paths`` match a file the merge changed."""
+        if not parent:
+            return []
+        components = self.at(sha)
+        if not components.components:
+            return []
+        self.seen_any = True
+        out = _git(
+            self.root, "diff", "--name-only", "--no-renames", parent, sha, "--", f":(top){prefix}"
+        )
+        paths = [
+            line.removeprefix(prefix)
+            for line in out.splitlines()
+            if line and not line.startswith(f"{dmx_path}/")
+        ]
+        owners, _repo_wide = components.components_for(paths)
+        return [owner.id for owner in owners]
 
 
 def _commit_parents(root: Path, sha: str) -> tuple[list[str], int, str] | None:
@@ -736,6 +812,7 @@ def _add_listed_pulls(
                     second_parent=parents[1] if len(parents) > 1 else None,
                     dmx_folders=folders,
                     old_layout=old_layout,
+                    parent=parents[0],
                 )
             )
     if missing:
