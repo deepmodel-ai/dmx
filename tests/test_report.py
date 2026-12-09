@@ -18,6 +18,7 @@ from dmx.report.history import (
     EXCLUDED_NO_PR,
     EXCLUDED_NOT_FOUND,
     GitHubPull,
+    MergedPull,
 )
 from dmx.report.render import render_csv, render_html
 from dmx.report.stats import (
@@ -175,8 +176,154 @@ def _fetcher(hours: dict[int, float], missing: tuple[int, ...] = ()):  # type: i
     return fetch
 
 
-def _build(root: Path, fetch=None) -> Report:  # type: ignore[no-untyped-def]
-    return build_report(root, since=SINCE, until=UNTIL, fetch_pulls=fetch)
+def _no_listed(owner: str, name: str, base: str, since: datetime):  # type: ignore[no-untyped-def]
+    return [], None
+
+
+def _build(root: Path, fetch=None, listed=_no_listed) -> Report:  # type: ignore[no-untyped-def]
+    return build_report(root, since=SINCE, until=UNTIL, fetch_pulls=fetch, list_pulls=listed)
+
+
+class TestOldLayout:
+    """Before dmx 0.6 a ticket's spec lived at `.dmx/spec.md`, not in a job folder."""
+
+    @pytest.fixture
+    def old_repo(self, tmp_path: Path) -> dict[int, str]:
+        root = tmp_path
+        _git(root, "init", "-q", "-b", "main")
+        (root / ".dmx").mkdir()
+        (root / ".dmx/config.md").write_text("branch_base: main\n", encoding="utf-8")
+        _commit(root, "Initial", "2026-01-01T10:00:00Z")
+        shas: dict[int, str] = {}
+        steps = (
+            (1, "added", "a"),  # adds .dmx/spec.md
+            (2, "changed", "b"),  # changes it
+            (3, "deleted", "c"),  # removes it: cleanup, not dmx use
+            (4, "untouched", "d"),  # no .dmx change
+        )
+        for number, action, name in steps:
+            spec = root / ".dmx/spec.md"
+            if action == "added":
+                _write(root, ".dmx/spec.md", 3)
+            elif action == "changed":
+                _write(root, ".dmx/spec.md", 5)
+            elif action == "deleted":
+                spec.unlink()
+            _write(root, f"src/{name}.py", 4)
+            shas[number] = _commit(root, f"Add {name} (#{number})", f"2026-01-1{number}T10:00:00Z")
+        return shas
+
+    def test_a_pr_that_added_or_changed_the_old_spec_used_dmx(
+        self, tmp_path: Path, old_repo: dict[int, str]
+    ) -> None:
+        report = _build(tmp_path)
+        prs = {m.pr_number: m for m in report.prs}
+        assert [n for n in sorted(prs) if prs[n].uses_dmx] == [1, 2]
+        assert all(prs[n].old_layout and prs[n].dmx_folders == [] for n in (1, 2))
+        assert not prs[3].old_layout and not prs[4].old_layout
+
+    def test_the_page_says_how_many(self, tmp_path: Path, old_repo: dict[int, str]) -> None:
+        page = render_html(_build(tmp_path), UNTIL)
+        assert "2 PRs used dmx through <code>.dmx/spec.md</code>" in page
+
+
+class TestFastForwardedIntegrationBranch:
+    """`staging` fast-forwarded to `main` after each release hides its PRs' merges."""
+
+    @pytest.fixture
+    def ff_repo(self, tmp_path: Path) -> dict[str, str]:
+        root = tmp_path
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "remote", "add", "origin", "https://github.com/acme/app.git")
+        (root / ".dmx").mkdir()
+        (root / ".dmx/config.md").write_text(
+            "branch_base: staging\nproduction_branch: main\n", encoding="utf-8"
+        )
+        _commit(root, "Initial", "2026-01-01T10:00:00Z")
+        _git(root, "checkout", "-q", "-b", "staging")
+        shas: dict[str, str] = {}
+        for number, name, lines, dmx in ((1, "f1", 40, True), (2, "f2", 5, False)):
+            _git(root, "checkout", "-q", "-b", name, "staging")
+            _write(root, f"src/{name}.py", lines)
+            if dmx:
+                _write(root, ".dmx/jobs/GH-1/spec.md", 3)
+            _commit(root, f"Work on {name}", f"2026-02-0{number}T10:00:00Z")
+            _git(root, "checkout", "-q", "staging")
+            _git(
+                root,
+                "merge",
+                "-q",
+                "--no-ff",
+                name,
+                "-m",
+                f"Merge pull request #{number} from acme/{name}",
+                when=f"2026-02-0{number}T12:00:00Z",
+            )
+            shas[name] = _git(root, "rev-parse", "HEAD")
+        _git(root, "checkout", "-q", "main")
+        _git(
+            root,
+            "merge",
+            "-q",
+            "--no-ff",
+            "staging",
+            "-m",
+            "Merge pull request #3 from acme/staging",
+            when="2026-02-10T12:00:00Z",
+        )
+        shas["release"] = _git(root, "rev-parse", "HEAD")
+        _git(root, "checkout", "-q", "staging")
+        _git(root, "merge", "-q", "--ff-only", "main")
+        return shas
+
+    @staticmethod
+    def _fetch(owner: str, name: str, numbers: list[int]):  # type: ignore[no-untyped-def]
+        heads = {1: "f1", 2: "f2", 3: "staging"}
+        return {
+            n: GitHubPull(
+                number=n,
+                created_at=datetime(2026, 2, n, 8, tzinfo=UTC),
+                merged_at=datetime(2026, 2, n if n < 3 else 10, 12, tzinfo=UTC),
+                head_ref=heads[n],
+                author_is_bot=False,
+            )
+            for n in numbers
+        }, None
+
+    def test_first_parent_alone_finds_only_the_release(
+        self, tmp_path: Path, ff_repo: dict[str, str]
+    ) -> None:
+        report = _build(tmp_path, self._fetch)
+        assert [m.sha for m in report.merges] == [ff_repo["release"]]
+        assert report.prs == []
+
+    def test_listed_pulls_add_the_hidden_merges(
+        self, tmp_path: Path, ff_repo: dict[str, str]
+    ) -> None:
+        def listed(owner: str, name: str, base: str, since: datetime):  # type: ignore[no-untyped-def]
+            assert (owner, name, base) == ("acme", "app", "staging")
+            pulls, _ = self._fetch(owner, name, [1, 2])
+            return [MergedPull(pulls[1], ff_repo["f1"]), MergedPull(pulls[2], ff_repo["f2"])], None
+
+        report = _build(tmp_path, self._fetch, listed)
+        prs = {m.pr_number: m for m in report.prs}
+        assert sorted(prs) == [1, 2]
+        assert prs[1].uses_dmx and prs[1].lines == 40
+        assert not prs[2].uses_dmx and prs[2].lines == 5
+        assert prs[1].review_hours == pytest.approx(4.0)
+        release = next(m for m in report.merges if m.sha == ff_repo["release"])
+        assert release.excluded == EXCLUDED_BRANCH_MERGE
+
+    def test_a_merge_commit_missing_locally_is_noted(
+        self, tmp_path: Path, ff_repo: dict[str, str]
+    ) -> None:
+        def listed(owner: str, name: str, base: str, since: datetime):  # type: ignore[no-untyped-def]
+            pulls, _ = self._fetch(owner, name, [1])
+            return [MergedPull(pulls[1], "0" * 40)], None
+
+        report = _build(tmp_path, self._fetch, listed)
+        assert report.prs == []
+        assert any("aren't in local history" in n for n in report.notes)
 
 
 def _by_sha(report: Report) -> dict[str, object]:
