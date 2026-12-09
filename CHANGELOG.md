@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-09
+
+**Upgrading from 0.8.6.** Nothing to run: the rules didn't change. Bump the version you pin. Loop runs start recording their history straight away, in the run files committed with each ticket, and `dmx report` reads it (see [Delivery Metrics](https://dmx.deepmodel.ai/metrics)). Live telemetry and the CI export are opt-in: `telemetry: live` in `.dmx/config.md` and dmx installed as `deepmodel-dmx[otel]`. A team with its own loops can set `segment` on each, and `ready_after` on the one that opens the PR; without them, custom loops count as `build` and the ready moment comes from `create-pr`. Older dmx versions read the new run files and loop YAML without errors. From this release, dmx follows semantic versioning strictly: new features come in minor releases, fixes in patch releases.
+
 ### Added
 
 - **(GH-173)** Loop runs keep their history as it happens, so a later report can show where a ticket's time went. Nothing is sent anywhere.
@@ -419,7 +423,8 @@ Projects initialized before configurable branch roles may have `.dmx/config.md` 
 - **CI** — GitHub Actions matrix: Python 3.11/3.12/3.13 × ubuntu/macos; ruff, mypy, pytest
 - **Publishing** — OIDC trusted publisher workflow on `v*` tags
 
-[Unreleased]: https://github.com/deepmodel-ai/dmx/compare/v0.8.6...HEAD
+[Unreleased]: https://github.com/deepmodel-ai/dmx/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/deepmodel-ai/dmx/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/deepmodel-ai/dmx/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/deepmodel-ai/dmx/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/deepmodel-ai/dmx/compare/v0.8.3...v0.8.4
