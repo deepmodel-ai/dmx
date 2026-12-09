@@ -127,12 +127,11 @@ class History:
     notes: list[str] = field(default_factory=list)
 
 
-def _git(root: Path, *args: str, stdin: str | None = None) -> str:
+def _git(root: Path, *args: str) -> str:
     proc = subprocess.run(
         ["git", "-C", str(root), *args],
         capture_output=True,
         text=True,
-        input=stdin,
         timeout=_GIT_TIMEOUT_SECONDS,
         check=False,
     )
@@ -237,22 +236,29 @@ _GENERATED_VALUES = frozenset({"set", "true"})
 
 
 def _generated(root: Path, sha: str, paths: list[str]) -> set[str]:
-    """Which *paths* ``.gitattributes`` marks ``linguist-generated`` at commit *sha*."""
+    """Which *paths* ``.gitattributes`` marks ``linguist-generated`` at commit *sha*.
+
+    Paths go in and out NUL-separated, as bytes: on Windows a text-mode pipe
+    would turn each newline into CRLF, and no path would match.
+    """
     if not paths:
         return set()
-    stdin = "\n".join(paths) + "\n"
     try:
-        out = _git(
-            root, "check-attr", f"--source={sha}", "--stdin", "linguist-generated", stdin=stdin
+        proc = subprocess.run(
+            ["git", "-C", str(root), "check-attr", f"--source={sha}", "-z", "--stdin"]
+            + ["linguist-generated"],
+            input=b"\0".join(path.encode() for path in paths) + b"\0",
+            capture_output=True,
+            timeout=_GIT_TIMEOUT_SECONDS,
+            check=False,
         )
-    except RuntimeError:
+    except (OSError, subprocess.TimeoutExpired):
         return set()
-    generated = set()
-    for line in out.splitlines():
-        path, _, value = line.rpartition(": linguist-generated: ")
-        if path and value.strip() in _GENERATED_VALUES:
-            generated.add(path)
-    return generated
+    if proc.returncode != 0:
+        return set()
+    fields = proc.stdout.decode("utf-8", errors="replace").split("\0")
+    # Each record is path, attribute, value.
+    return {fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] in _GENERATED_VALUES}
 
 
 def _size(root: Path, parent: str, sha: str, dmx_path: str) -> tuple[int, int]:
