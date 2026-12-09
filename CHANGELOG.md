@@ -9,6 +9,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **(GH-191)** Metrics by component, for monorepos. Every figure used to cover the whole repository, so teams that adopted dmx at different times were mixed together.
+  - **Each PR's components** come from the files it changed and each component's `paths`, using the `component.yaml` files as of that merge, so a component added or moved partway through the window is matched correctly. Files under `.dmx/` never add a component.
+  - **Each ticket's components** are the ones its spec lists, the component of any component loop that ran for it, and the ones its PR touched.
+  - **`dmx report --component <id>`** limits the report to PRs and tickets that touched that component, and can be repeated. A PR that spans two components appears in both, and once in the report for the whole repo. An unknown id is refused with the list of components.
+  - **A `components` column** in the PR CSV and the tickets CSV.
+  - **Telemetry:** records carry `dmx.components`, from the spec and component loops on transitions and run records, and from the PR on exported ticket and PR records. Live and CI copies of the same transition match. The reference schema gains a `components` column on every table, and the dashboard a Component filter.
+
+### Changed
+
+- **(GH-191)** A component loop named like a bundled loop, such as `ledger/spec`, takes that loop's segment (`define`) unless it sets its own `segment`.
+
 ## [0.9.1] — 2026-12-09
 
 **Upgrading from 0.9.0.** Nothing to run: the rules didn't change. Bump the version you pin. `dmx report` now counts PRs it used to miss, so rerun it: figures for repos that fast-forward their integration branch, or that used dmx before 0.6, will change.

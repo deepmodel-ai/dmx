@@ -53,7 +53,7 @@ OTLP log records, with `service.name` set to `dmx`:
 - **`dmx.run`:** with each transition, the run's status and agent time (`dmx.agent_working_s`, and `dmx.gaps_min`: the length of each gap of more than 10 minutes between dmx calls). Keyed by `dmx.task_id`; the newest one counts.
 - **`dmx.heartbeat`:** every 5 minutes for each run the dmx server has touched that isn't finished, with the same figures as `dmx.run`. Heartbeats stop when the server stops.
 
-Every record carries `vcs.repository.url` (`host/owner/name`), `dmx.ticket_uuid`, `dmx.job_id`, `dmx.loop`, `dmx.task_id`, `dmx.segment`, `dmx.status`, `dmx.version` and `dmx.client`. A transition also carries `dmx.event`, `dmx.reason`, and `dmx.outcome` or `dmx.sha` where they apply.
+Every record carries `vcs.repository.url` (`host/owner/name`), `dmx.ticket_uuid`, `dmx.job_id`, `dmx.loop`, `dmx.task_id`, `dmx.segment`, `dmx.status`, `dmx.version` and `dmx.client`. A transition also carries `dmx.event`, `dmx.reason`, and `dmx.outcome` or `dmx.sha` where they apply. In a monorepo with components, records also carry `dmx.components`: the components named in the ticket's spec, plus a component loop's own component, and for exported PRs and tickets, the components the PR changed.
 
 Transitions and run records carry only what is committed in the run files, so the CI export sends identical records for the same history.
 
@@ -84,6 +84,7 @@ Query them with `FINAL`.
 - **Waiting time by reason:** hours paused, by reason.
 - **Stalled runs:** running or validating runs whose agent hasn't worked for the **Stall after** threshold (120 minutes by default). **Session** is `closed` when no heartbeat has arrived in the last 15 minutes.
 - **Latest transitions:** a live feed.
+- **Component** (at the top) limits every panel to PRs, tickets and runs of the components you pick.
 - **Build to ready (median)** and **PR review time by month, dmx and other,** from the CI export.
 
 `dmx report` gives the full picture from git history, including build-to-ready time and the comparison with PRs that didn't use dmx.

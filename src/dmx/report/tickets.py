@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from dmx.loop_history import loop_component
 from dmx.report.loops import RunRecord, TicketRecord, parse_time
 
 if TYPE_CHECKING:
@@ -83,6 +84,9 @@ class TicketTimes:
     first_pass: list[tuple[str, bool]] = field(default_factory=list)
     # Checks first evaluated in define or ready runs, such as spec_exists or pr_exists.
     setup_checks: set[str] = field(default_factory=set)
+    # The spec's components, component loops' components, and once matched to
+    # its PR, the components that PR touched (GH-191).
+    components: list[str] = field(default_factory=list)
     conformance: str | None = None
     scope_creep: int = 0
     regressions: int = 0
@@ -206,6 +210,8 @@ def measure_ticket(
         key=ticket.key, job_id=ticket.job_id, folder=ticket.folder, legacy=ticket.legacy
     )
     runs = ticket.runs
+    from_loops = {c for run in runs if (c := loop_component(run.loop_name))}
+    times.components = sorted(set(ticket.spec_components) | from_loops)
     times.has_timeline = any(run.timeline for run in runs)
     starts = [run.started for run in runs if run.started is not None]
     times.started = min(starts) if starts else None

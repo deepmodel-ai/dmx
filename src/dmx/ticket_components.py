@@ -44,6 +44,7 @@ __all__ = [
     "TicketComponent",
     "TicketComponents",
     "changed_files",
+    "components_in_frontmatter",
     "spec_components",
     "ticket_components",
     "with_components_line",
@@ -99,6 +100,11 @@ def spec_components(spec: Path) -> tuple[str, ...] | None:
         content = spec.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
+    return components_in_frontmatter(content)
+
+
+def components_in_frontmatter(content: str) -> tuple[str, ...] | None:
+    """The ``components`` list in a spec's frontmatter text, or None when it has none."""
     match = _FRONTMATTER_RE.match(content)
     if not match:
         return None

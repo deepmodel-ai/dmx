@@ -48,6 +48,7 @@ __all__ = [
     "SkippedComponent",
     "has_components",
     "is_valid_id",
+    "components_from_texts",
     "load_components",
     "path_matches",
 ]
@@ -146,19 +147,35 @@ def load_components(root: Path) -> ComponentSet:
     base = root / COMPONENTS_DIR
     if not base.is_dir():
         return ComponentSet()
-    components: list[Component] = []
-    skipped: list[SkippedComponent] = []
+    texts: list[tuple[str, str | Exception]] = []
     for folder in sorted(base.iterdir()):
         path = folder / COMPONENT_FILE
         if not folder.is_dir() or not path.is_file():
             continue
-        rel = f"{COMPONENTS_DIR}/{folder.name}/{COMPONENT_FILE}"
         try:
-            components.append(_parse(folder.name, path.read_text(encoding="utf-8")))
+            texts.append((folder.name, path.read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError) as exc:
+            texts.append((folder.name, exc))
+    return components_from_texts(texts)
+
+
+def components_from_texts(items: Iterable[tuple[str, str | Exception]]) -> ComponentSet:
+    """A component set from ``(id, component.yaml text)`` pairs, in id order.
+
+    The text may be an exception instead, when the file couldn't be read.
+    Used for the working tree and for ``component.yaml`` files read from git.
+    """
+    components: list[Component] = []
+    skipped: list[SkippedComponent] = []
+    for component_id, text in sorted(items, key=lambda item: item[0]):
+        rel = f"{COMPONENTS_DIR}/{component_id}/{COMPONENT_FILE}"
+        if isinstance(text, Exception):
+            skipped.append(SkippedComponent(path=rel, reason=f"can't be read: {text}"))
+            continue
+        try:
+            components.append(_parse(component_id, text))
         except _Invalid as exc:
             skipped.append(SkippedComponent(path=rel, reason=str(exc)))
-        except (OSError, UnicodeDecodeError) as exc:
-            skipped.append(SkippedComponent(path=rel, reason=f"can't be read: {exc}"))
     return ComponentSet(components=tuple(components), skipped=tuple(skipped))
 
 

@@ -56,6 +56,7 @@ __all__ = [
     "ensure_ticket_file",
     "head_sha",
     "job_lock",
+    "loop_component",
     "note_activity",
     "record_transition",
     "resolve_segment",
@@ -297,10 +298,21 @@ def activity_summary(task_id: str) -> dict[str, Any] | None:
 
 
 def resolve_segment(loop_name: str, configured: str | None) -> str:
-    """The segment a run of *loop_name* belongs to."""
+    """The segment a run of *loop_name* belongs to.
+
+    A component loop such as ``ledger/spec`` takes the bundled ``spec``
+    loop's segment unless it sets its own (GH-191).
+    """
     if configured:
         return configured
-    return BUNDLED_SEGMENTS.get(loop_name, DEFAULT_SEGMENT)
+    name = loop_name.rsplit("/", 1)[-1]
+    return BUNDLED_SEGMENTS.get(name, DEFAULT_SEGMENT)
+
+
+def loop_component(loop_name: str) -> str | None:
+    """The component a component loop (``<id>/<name>``) belongs to, else ``None``."""
+    component, sep, _name = loop_name.partition("/")
+    return component if sep and component else None
 
 
 def ensure_ticket_file(job_dir: Path) -> str | None:

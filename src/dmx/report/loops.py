@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from dmx.loop_history import TICKET_FILE, resolve_segment
+from dmx.ticket_components import components_in_frontmatter
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -26,6 +27,7 @@ __all__ = ["UNASSIGNED_FOLDERS", "RunRecord", "TicketRecord", "parse_time", "rea
 
 _GIT_TIMEOUT_SECONDS = 120
 _REPORT_FILE = "validation-report.json"
+_SPEC_FILE = "spec.md"
 UNASSIGNED_FOLDERS = frozenset({"none", "unknown"})
 
 
@@ -105,6 +107,8 @@ class TicketRecord:
     legacy: bool
     runs: list[RunRecord] = field(default_factory=list)
     validation_report: dict[str, Any] | None = None
+    # The ``components`` list in the committed spec's frontmatter (GH-191).
+    spec_components: tuple[str, ...] = ()
 
     @property
     def job_id(self) -> str:
@@ -219,10 +223,15 @@ def read_loop_history(
         folder, _, name = path[len(prefix) :].rpartition("/")
         if not folder:
             continue
+        entry = folders.setdefault(
+            folder, {"runs": [], "ticket": None, "report": None, "components": ()}
+        )
+        if name == _SPEC_FILE:
+            entry["components"] = components_in_frontmatter(contents.get(blob, "")) or ()
+            continue
         data = _json(contents.get(blob, ""))
         if data is None:
             continue
-        entry = folders.setdefault(folder, {"runs": [], "ticket": None, "report": None})
         if name == TICKET_FILE:
             entry["ticket"] = data.get("ticket_uuid")
         elif name == _REPORT_FILE:
@@ -245,6 +254,8 @@ def read_loop_history(
         ticket.runs.extend(entry["runs"])
         if entry["report"] is not None:
             ticket.validation_report = entry["report"]
+        if entry["components"]:
+            ticket.spec_components = tuple(entry["components"])
     for ticket in tickets.values():
         ticket.runs.sort(key=lambda r: r.started or datetime.min.replace(tzinfo=UTC))
     return list(tickets.values())

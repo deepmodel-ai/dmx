@@ -184,9 +184,18 @@ def _put(attributes: dict[str, Any], key: str, value: object) -> None:
 
 
 def identity_attributes(
-    repo: str | None, ticket_uuid: str | None, state: dict[str, Any]
+    repo: str | None,
+    ticket_uuid: str | None,
+    state: dict[str, Any],
+    spec_components: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """The attributes that say which run a record is about."""
+    """The attributes that say which run a record is about.
+
+    ``dmx.components`` is the spec's ``components`` list, plus the component
+    of a component loop (``<id>/<name>``), when there are any (GH-191).
+    """
+    from dmx.loop_history import loop_component  # noqa: PLC0415
+
     attributes: dict[str, Any] = {}
     _put(attributes, "vcs.repository.url", repo)
     _put(attributes, "dmx.ticket_uuid", ticket_uuid)
@@ -195,6 +204,12 @@ def identity_attributes(
     _put(attributes, "dmx.task_id", state.get("task_id"))
     _put(attributes, "dmx.segment", state.get("segment"))
     _put(attributes, "dmx.client", state.get("client"))
+    components = set(spec_components)
+    owner = loop_component(str(state.get("loop_name") or ""))
+    if owner:
+        components.add(owner)
+    if components:
+        attributes["dmx.components"] = sorted(components)
     return attributes
 
 
@@ -225,10 +240,21 @@ def run_attributes(
     return attributes
 
 
+def _spec_components(root: Path, job_id: str) -> tuple[str, ...]:
+    from dmx.ticket_components import components_in_frontmatter  # noqa: PLC0415
+
+    try:
+        text = (root / ".dmx" / "jobs" / job_id / "spec.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ()
+    return components_in_frontmatter(text) or ()
+
+
 def _live_identity(root: Path, state: dict[str, Any]) -> dict[str, Any]:
     job_id = str(state.get("job_id") or "")
     ticket = _ticket_uuid(root, job_id) if job_id else None
-    return identity_attributes(repository_url(root.resolve()), ticket, state)
+    spec = _spec_components(root, job_id) if job_id else ()
+    return identity_attributes(repository_url(root.resolve()), ticket, state, spec)
 
 
 def _version() -> str | None:
