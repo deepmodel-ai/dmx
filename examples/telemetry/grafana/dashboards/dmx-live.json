@@ -1,0 +1,431 @@
+{
+  "uid": "dmx-live",
+  "title": "dmx live",
+  "tags": [
+    "dmx"
+  ],
+  "timezone": "browser",
+  "description": "Live view of dmx loops: work in progress, waits, stalls. From dmx.events (GH-177).",
+  "schemaVersion": 41,
+  "version": 1,
+  "refresh": "1m",
+  "editable": true,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "repo",
+        "label": "Repository",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "dmx-clickhouse"
+        },
+        "query": "SELECT DISTINCT repo FROM dmx.events WHERE repo != '' ORDER BY repo",
+        "definition": "SELECT DISTINCT repo FROM dmx.events WHERE repo != '' ORDER BY repo",
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "refresh": 2
+      },
+      {
+        "name": "stall_minutes",
+        "label": "Stall after (minutes)",
+        "type": "textbox",
+        "query": "120",
+        "current": {
+          "text": "120",
+          "value": "120"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Tickets ready",
+      "description": "Tickets with a ready entry (PR snapshot) in the time range.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "dmx-clickhouse"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "dmx-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT uniqExact(if(ticket_uuid = '', job_id, ticket_uuid)) AS tickets\nFROM dmx.events FINAL\nWHERE event = 'ready' AND repo IN (${repo:singlequote}) AND $__timeFilter(at)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Unplanned stops / ticket",
+      "description": "Pauses for a failed check, stopped rework or a validator error, per ticket with a transition in the time range.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "dmx-clickhouse"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "dmx-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT countIf(status = 'paused' AND reason IN ('failed_check', 'rework_stopped', 'validator_error'))\n  / greatest(uniqExact(if(ticket_uuid = '', job_id, ticket_uuid)), 1) AS per_ticket\nFROM dmx.events FINAL\nWHERE event_name = 'dmx.transition' AND repo IN (${repo:singlequote}) AND $__timeFilter(at)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Approval wait (median)",
+      "description": "Median length of approval pauses that started in the time range. Open pauses count up to now.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "dmx-clickhouse"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "dmx-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT quantile(0.5)(dateDiff('second', at, next_at)) AS wait\nFROM (SELECT task_id, at, status, reason,\n  leadInFrame(at, 1, now64(9)) OVER (PARTITION BY task_id ORDER BY at ASC\n    ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS next_at\nFROM dmx.events FINAL\nWHERE event_name = 'dmx.transition' AND repo IN (${repo:singlequote}))\nWHERE status = 'paused' AND reason = 'approval' AND $__timeFilter(at)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Agent working time",
+      "description": "Agent working time of runs whose latest record is in the time range.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "dmx-clickhouse"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "dmx-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT sum(agent_working_s) AS working\nFROM dmx.runs FINAL\nWHERE repo IN (${repo:singlequote}) AND $__timeFilter(at)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 5,
+      "type": "barchart",
+      "title": "Work in progress by state",
+      "description": "Runs not yet complete or failed, by their latest state, that sent a record in the time range.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "dmx-clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "dmx-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT state, count() AS runs\nFROM (\n  SELECT task_id,\n    argMaxIf(status, at, event_name = 'dmx.transition') AS last_status,\n    argMaxIf(if(status = 'paused', concat('paused: ', reason), status), at,\n             event_name = 'dmx.transition') AS state,\n    max(at) AS last_seen\n  FROM dmx.events FINAL\n  WHERE repo IN (${repo:singlequote})\n  GROUP BY task_id\n)\nWHERE last_status NOT IN ('complete', 'failed') AND last_seen >= $__fromTime\nGROUP BY state\nORDER BY runs DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always",
+        "legend": {
+          "showLegend": false
+        },
+        "xField": "state"
+      }
+    },
+    {
+      "id": 6,
+      "type": "barchart",
+      "title": "Waiting time by reason",
+      "description": "Hours paused in pauses that started in the time range, by reason. Open pauses count up to now.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "dmx-clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "dmx-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT reason, round(sum(dateDiff('second', at, next_at)) / 3600, 2) AS hours\nFROM (SELECT task_id, at, status, reason,\n  leadInFrame(at, 1, now64(9)) OVER (PARTITION BY task_id ORDER BY at ASC\n    ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS next_at\nFROM dmx.events FINAL\nWHERE event_name = 'dmx.transition' AND repo IN (${repo:singlequote}))\nWHERE status = 'paused' AND $__timeFilter(at)\nGROUP BY reason\nORDER BY hours DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h"
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always",
+        "legend": {
+          "showLegend": false
+        },
+        "xField": "reason"
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Stalled runs",
+      "description": "Running or validating runs whose agent hasn't worked for the stall threshold. Session is closed when no heartbeat came in the last 15 minutes.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "dmx-clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "dmx-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT job_id AS job, loop, last_status AS status,\n  round(dateDiff('second', since, now()) / 60) AS idle_min,\n  if(dateDiff('second', last_seen, now()) > 900, 'closed', 'open') AS session\nFROM (\n  SELECT task_id, any(job_id) AS job_id, any(loop) AS loop,\n    argMaxIf(status, at, event_name = 'dmx.transition') AS last_status,\n    maxIf(at, event_name = 'dmx.transition') AS changed,\n    max(at) AS last_seen,\n    argMax(agent_working_s, at) AS working_now,\n    groupArray((at, agent_working_s)) AS points\n  FROM dmx.events FINAL\n  WHERE repo IN (${repo:singlequote}) AND at >= now() - INTERVAL 30 DAY\n  GROUP BY task_id\n)\nARRAY JOIN [greatest(changed, arrayMin(arrayMap(p -> p.1,\n  arrayFilter(p -> p.2 = working_now, points))))] AS since\nWHERE last_status IN ('running', 'validating') AND idle_min >= ${stall_minutes}\nORDER BY idle_min DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "idle_min"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "m"
+              },
+              {
+                "id": "displayName",
+                "value": "idle"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Latest transitions",
+      "description": "The 50 most recent transitions in the time range.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "dmx-clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "dmx-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT at AS time, job_id AS job, loop, event, status, reason\nFROM dmx.events FINAL\nWHERE event_name = 'dmx.transition' AND repo IN (${repo:singlequote}) AND $__timeFilter(at)\nORDER BY at DESC\nLIMIT 50"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      }
+    }
+  ]
+}

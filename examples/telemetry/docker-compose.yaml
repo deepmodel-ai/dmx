@@ -1,0 +1,67 @@
+# Reference setup for dmx live telemetry (GH-177): Collector -> ClickHouse -> Grafana.
+# For local evaluation: the passwords below are placeholders. See README.md.
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8
+    environment:
+      CLICKHOUSE_DB: dmx
+      CLICKHOUSE_USER: dmx
+      CLICKHOUSE_PASSWORD: dmx
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "8123:8123"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--user", "dmx", "--password", "dmx", "-q", "SELECT 1"]
+      interval: 2s
+      retries: 30
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.165.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    environment:
+      CLICKHOUSE_USER: dmx
+      CLICKHOUSE_PASSWORD: dmx
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+
+  # Runs once: waits for the collector to create otel_logs, then adds dmx.events.
+  schema:
+    image: clickhouse/clickhouse-server:26.8
+    entrypoint: ["sh", "-c"]
+    command:
+      - >
+        until clickhouse-client --host clickhouse --user dmx --password dmx
+        -q "EXISTS TABLE dmx.otel_logs" | grep -q 1; do sleep 2; done;
+        clickhouse-client --host clickhouse --user dmx --password dmx
+        --multiquery < /schema.sql
+    volumes:
+      - ./clickhouse/schema.sql:/schema.sql:ro
+    depends_on:
+      - otel-collector
+    restart: "no"
+
+  grafana:
+    image: grafana/grafana:13.2.8
+    environment:
+      GF_PLUGINS_PREINSTALL: grafana-clickhouse-datasource@4.23.5
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/dmx-live.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - clickhouse
+
+volumes:
+  clickhouse-data:

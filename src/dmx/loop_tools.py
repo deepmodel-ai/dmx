@@ -151,6 +151,7 @@ from dmx.rework import (
     unchecked_in_phase,
 )
 from dmx.shared_sources import SharedSourceError, read_shared_sources, source_root
+from dmx.telemetry import track_run
 from dmx.ticket_components import current_job, with_components_line
 from dmx.tools import _extract_client_name
 from dmx.validator_runner import evaluate_validator_results, run_validators
@@ -714,6 +715,7 @@ def _note_activity(root: Path) -> None:
     except Exception:  # noqa: BLE001
         return
     note_activity(task_id, status)
+    track_run(root, job_id, loop_name, task_id)
 
 
 def _lookup_job_run(root: Path, job_id: str) -> tuple[str, str] | None:
@@ -1637,6 +1639,9 @@ def _start_loop(
         updates["client"] = client
     if extra:
         updates.update(extra)
+    # Before the first state write, so its timeline entry is sent with the
+    # ticket's id (GH-177).
+    ensure_ticket_file(ticket_file(root, job_id, SPEC_FILE).parent)
     write_initial_state(
         workspace_root=root,
         loop_name=name,
@@ -1645,7 +1650,6 @@ def _start_loop(
         skills=config.skills,
         updates=updates,
     )
-    ensure_ticket_file(ticket_file(root, job_id, SPEC_FILE).parent)
     if not pending_finish:
         # Started within the agent's own call, so its clock starts now. A
         # run chaining starts off the request path waits for its first

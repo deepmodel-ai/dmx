@@ -54,6 +54,7 @@ from uuid import uuid4
 
 from dmx.exceptions import AmbiguousActiveRun
 from dmx.loop_history import job_lock, record_transition
+from dmx.telemetry import emit_transition
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -427,8 +428,10 @@ def write_initial_state(
 
     path = state_path(workspace_root, job_id, loop_name, task_id)
     with job_lock(workspace_root, job_id):
-        record_transition(state)
+        recorded = record_transition(state)
         _replace_json(path, state)
+    if recorded:
+        emit_transition(workspace_root, state, state["timeline"][-1])
     return path
 
 
@@ -475,13 +478,17 @@ def write_state(
     Returns:
         The full updated state dict.
     """
+    recorded = False
     with job_lock(workspace_root, job_id):
         state = read_state(workspace_root, job_id, loop_name, task_id)
         state.update(updates)
         if "status" in updates or event is not None:
-            record_transition(state, reason=reason, event=event, fields=fields)
+            recorded = record_transition(state, reason=reason, event=event, fields=fields)
         state["updated_at"] = _now_iso()
         _replace_json(state_path(workspace_root, job_id, loop_name, task_id), state)
+    if recorded:
+        # Outside the lock: sending only queues the record (GH-177).
+        emit_transition(workspace_root, state, state["timeline"][-1])
     return state
 
 
