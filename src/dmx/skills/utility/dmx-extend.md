@@ -67,7 +67,7 @@ validators:
 on_optional_failure: warn     # warn or ignore, for checks with required: false
 failure_handling: pause       # pause or fail, for required checks
 human_gate: true              # pause after each skill for review
-segment: build                # define, build or ready: for delivery metrics; default build
+segment: build                # define, build or ready: for metrics; default build
 # ready_after: create-pr      # only in a loop that opens the PR: the skill that marks it ready
 on_complete:
   on_success:
