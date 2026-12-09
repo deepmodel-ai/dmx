@@ -504,7 +504,8 @@ def _notes(report: Report) -> str:
         notes.append(f"Not counted ({reason}): {count}.")
     notes.append(
         "A PR used dmx when it added or changed a `.dmx/jobs/` folder with a `spec.md`. "
-        "Size counts lines changed outside `.dmx/`: XS up to 10, S up to 100, M up to 500, "
+        "Size counts lines changed outside `.dmx/`, leaving out lock files and files marked "
+        "`linguist-generated` in `.gitattributes`: XS up to 10, S up to 100, M up to 500, "
         "L up to 1,000, XL more."
     )
     notes.append(
