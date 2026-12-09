@@ -61,13 +61,21 @@ Transitions and run records carry only what is committed in the run files, so th
 
 If the endpoint is slow or down, loops carry on: the SDK sends in the background and drops what it can't deliver. The CI export fills those gaps from the committed run files.
 
+## The CI export
+
+`dmx report --export otlp` sends the committed record to the same endpoint: every timeline entry and run's figures (the same records live telemetry sends), plus one `dmx.ticket` record per ticket and one `dmx.pr` record per PR. Every record has a stable key, so running it again adds nothing new.
+
+[`dmx-export.yml`](dmx-export.yml) is an example GitHub Actions workflow that runs it nightly and on pushes to your integration branches. Copy it to `.github/workflows/`, list your integration branches, and set the `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` secrets.
+
 ## The tables
 
 - **`dmx.otel_logs`:** every record as the collector wrote it.
 - **`dmx.events`:** transitions and heartbeats, keyed by `id`, so a record that arrives twice (live, then from the CI export) counts once. Heartbeats are kept for 30 days.
 - **`dmx.runs`:** each run's latest status and agent time, keyed by `task_id`.
+- **`dmx.tickets`:** one row per ticket from the CI export, keyed by ticket. The latest export wins.
+- **`dmx.prs`:** one row per PR from the CI export, keyed by PR number.
 
-Query both with `FINAL`.
+Query them with `FINAL`.
 
 ## The dashboard
 
@@ -76,5 +84,6 @@ Query both with `FINAL`.
 - **Waiting time by reason:** hours paused, by reason.
 - **Stalled runs:** running or validating runs whose agent hasn't worked for the **Stall after** threshold (120 minutes by default). **Session** is `closed` when no heartbeat has arrived in the last 15 minutes.
 - **Latest transitions:** a live feed.
+- **Build to ready (median)** and **PR review time by month, dmx and other,** from the CI export.
 
 `dmx report` gives the full picture from git history, including build-to-ready time and the comparison with PRs that didn't use dmx.

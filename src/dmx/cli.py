@@ -335,6 +335,14 @@ def _parse_date(_ctx: click.Context, _param: click.Parameter, value: str | None)
     help="Hours after which a wait on a person counts as parked.",
 )
 @click.option(
+    "--export",
+    "export_to",
+    type=click.Choice(["otlp"]),
+    default=None,
+    help="Also send the history to OpenTelemetry, to the endpoint in OTEL_EXPORTER_OTLP_*. "
+    "Needs the otel extra. Safe to repeat: every record has a stable key.",
+)
+@click.option(
     "--workspace-root",
     type=click.Path(exists=True, file_okay=False, path_type=Path),
     default=None,
@@ -348,6 +356,7 @@ def report(
     csv_path: Path | None,
     stall_minutes: float,
     park_hours: float,
+    export_to: str | None,
     workspace_root: Path | None,
 ) -> None:
     """Compare PRs that used dmx with those that didn't, and show where dmx tickets' time went.
@@ -355,7 +364,7 @@ def report(
     Reads the integration branches' history, including committed loop history,
     and each PR's open and merge times from GitHub through `gh` when it can.
     Writes a self-contained HTML report, a CSV of PRs and a CSV of dmx
-    tickets. Nothing is sent anywhere.
+    tickets. Nothing is sent anywhere unless you pass --export otlp.
     """
     from datetime import timedelta
 
@@ -380,6 +389,28 @@ def report(
     click.echo(f"HTML: {html_path}")
     click.echo(f"CSV:  {csv_file}")
     click.echo(f"      {tickets_file}")
+    if export_to == "otlp":
+        _export_otlp(built, root)
+
+
+def _export_otlp(built: Any, root: Path) -> None:
+    from dmx import telemetry
+    from dmx.report.export import export_otlp
+
+    if not telemetry.sdk_available():
+        raise click.ClickException(
+            "--export otlp needs the otel extra: run dmx from deepmodel-dmx[otel]."
+        )
+    result = export_otlp(built, root)
+    kinds = ", ".join(
+        f"{count} {name.removeprefix('dmx.')}" for name, count in sorted(result.counts.items())
+    )
+    if result.failed or result.delivered < result.total:
+        raise click.ClickException(
+            f"Exported {result.delivered} of {result.total} records to {telemetry.endpoint()}; "
+            f"{result.total - result.delivered} weren't delivered."
+        )
+    click.echo(f"Exported {result.total} records to {telemetry.endpoint()} ({kinds}).")
 
 
 @main.command(name="check")

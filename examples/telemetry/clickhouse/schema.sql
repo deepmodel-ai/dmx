@@ -10,6 +10,10 @@
 --   ('dmx.heartbeat'), sent every 5 minutes while a run is open and kept
 --   for 30 days. Heartbeats carry the run's agent time; transitions don't.
 -- dmx.runs: each run's latest status and agent time, keyed by task_id.
+--
+-- From the CI export (dmx report --export otlp) only:
+-- dmx.tickets: one row per ticket, keyed by ticket_key, latest export wins.
+-- dmx.prs: one row per PR the repository comparison counts, keyed by PR number.
 
 CREATE TABLE IF NOT EXISTS dmx.events
 (
@@ -54,6 +58,57 @@ CREATE TABLE IF NOT EXISTS dmx.runs
 ENGINE = ReplacingMergeTree(at)
 ORDER BY task_id;
 
+CREATE TABLE IF NOT EXISTS dmx.tickets
+(
+    exported_at DateTime64(9),
+    repo LowCardinality(String),
+    ticket_key String,
+    ticket_uuid String,
+    job_id String,
+    legacy Bool,
+    in_flight Bool,
+    started_at Nullable(DateTime64(6)),
+    build_start_at Nullable(DateTime64(6)),
+    ready_at Nullable(DateTime64(6)),
+    ready_from_snapshot Bool,
+    ready_sha String,
+    approvals UInt32,
+    unplanned_stops UInt32,
+    rework_rounds UInt32,
+    first_pass_checks UInt32,
+    first_pass_passed UInt32,
+    conformance LowCardinality(String),
+    scope_creep UInt32,
+    regressions UInt32,
+    pr_number Nullable(UInt32),
+    merged_at Nullable(DateTime64(6)),
+    size LowCardinality(String),
+    lines Nullable(UInt32),
+    files Nullable(UInt32),
+    changes_after_ready Nullable(Int64)
+)
+ENGINE = ReplacingMergeTree(exported_at)
+ORDER BY (repo, ticket_key);
+
+CREATE TABLE IF NOT EXISTS dmx.prs
+(
+    exported_at DateTime64(9),
+    repo LowCardinality(String),
+    pr_number UInt32,
+    base LowCardinality(String),
+    sha String,
+    opened_at Nullable(DateTime64(6)),
+    merged_at Nullable(DateTime64(6)),
+    review_s Nullable(Int64),
+    lines UInt32,
+    files UInt32,
+    size LowCardinality(String),
+    uses_dmx Bool,
+    reverted Bool
+)
+ENGINE = ReplacingMergeTree(exported_at)
+ORDER BY (repo, pr_number);
+
 CREATE MATERIALIZED VIEW IF NOT EXISTS dmx.events_mv TO dmx.events AS
 SELECT
     LogAttributes['dmx.id'] AS id,
@@ -96,6 +151,55 @@ SELECT
                 'Array(Float64)') AS gaps_min
 FROM dmx.otel_logs
 WHERE ServiceName = 'dmx' AND EventName = 'dmx.run' AND LogAttributes['dmx.task_id'] != '';
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS dmx.tickets_mv TO dmx.tickets AS
+SELECT
+    Timestamp AS exported_at,
+    LogAttributes['vcs.repository.url'] AS repo,
+    LogAttributes['dmx.ticket_key'] AS ticket_key,
+    LogAttributes['dmx.ticket_uuid'] AS ticket_uuid,
+    LogAttributes['dmx.job_id'] AS job_id,
+    LogAttributes['dmx.legacy'] = 'true' AS legacy,
+    LogAttributes['dmx.in_flight'] = 'true' AS in_flight,
+    parseDateTime64BestEffortOrNull(LogAttributes['dmx.started_at'], 6) AS started_at,
+    parseDateTime64BestEffortOrNull(LogAttributes['dmx.build_start_at'], 6) AS build_start_at,
+    parseDateTime64BestEffortOrNull(LogAttributes['dmx.ready_at'], 6) AS ready_at,
+    LogAttributes['dmx.ready_from_snapshot'] = 'true' AS ready_from_snapshot,
+    LogAttributes['dmx.ready_sha'] AS ready_sha,
+    toUInt32OrZero(LogAttributes['dmx.approvals']) AS approvals,
+    toUInt32OrZero(LogAttributes['dmx.unplanned_stops']) AS unplanned_stops,
+    toUInt32OrZero(LogAttributes['dmx.rework_rounds']) AS rework_rounds,
+    toUInt32OrZero(LogAttributes['dmx.first_pass_checks']) AS first_pass_checks,
+    toUInt32OrZero(LogAttributes['dmx.first_pass_passed']) AS first_pass_passed,
+    LogAttributes['dmx.conformance'] AS conformance,
+    toUInt32OrZero(LogAttributes['dmx.scope_creep']) AS scope_creep,
+    toUInt32OrZero(LogAttributes['dmx.regressions']) AS regressions,
+    toUInt32OrNull(LogAttributes['dmx.pr_number']) AS pr_number,
+    parseDateTime64BestEffortOrNull(LogAttributes['dmx.merged_at'], 6) AS merged_at,
+    LogAttributes['dmx.size'] AS size,
+    toUInt32OrNull(LogAttributes['dmx.lines']) AS lines,
+    toUInt32OrNull(LogAttributes['dmx.files']) AS files,
+    toInt64OrNull(LogAttributes['dmx.changes_after_ready']) AS changes_after_ready
+FROM dmx.otel_logs
+WHERE ServiceName = 'dmx' AND EventName = 'dmx.ticket' AND LogAttributes['dmx.ticket_key'] != '';
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS dmx.prs_mv TO dmx.prs AS
+SELECT
+    Timestamp AS exported_at,
+    LogAttributes['vcs.repository.url'] AS repo,
+    toUInt32OrZero(LogAttributes['dmx.pr_number']) AS pr_number,
+    LogAttributes['dmx.base'] AS base,
+    LogAttributes['dmx.sha'] AS sha,
+    parseDateTime64BestEffortOrNull(LogAttributes['dmx.opened_at'], 6) AS opened_at,
+    parseDateTime64BestEffortOrNull(LogAttributes['dmx.merged_at'], 6) AS merged_at,
+    toInt64OrNull(LogAttributes['dmx.review_s']) AS review_s,
+    toUInt32OrZero(LogAttributes['dmx.lines']) AS lines,
+    toUInt32OrZero(LogAttributes['dmx.files']) AS files,
+    LogAttributes['dmx.size'] AS size,
+    LogAttributes['dmx.uses_dmx'] = 'true' AS uses_dmx,
+    LogAttributes['dmx.reverted'] = 'true' AS reverted
+FROM dmx.otel_logs
+WHERE ServiceName = 'dmx' AND EventName = 'dmx.pr' AND LogAttributes['dmx.pr_number'] != '';
 
 -- Records that arrived before this schema existed.
 INSERT INTO dmx.events
@@ -140,3 +244,52 @@ SELECT
                 'Array(Float64)') AS gaps_min
 FROM dmx.otel_logs
 WHERE ServiceName = 'dmx' AND EventName = 'dmx.run' AND LogAttributes['dmx.task_id'] != '';
+
+INSERT INTO dmx.tickets
+SELECT
+    Timestamp AS exported_at,
+    LogAttributes['vcs.repository.url'] AS repo,
+    LogAttributes['dmx.ticket_key'] AS ticket_key,
+    LogAttributes['dmx.ticket_uuid'] AS ticket_uuid,
+    LogAttributes['dmx.job_id'] AS job_id,
+    LogAttributes['dmx.legacy'] = 'true' AS legacy,
+    LogAttributes['dmx.in_flight'] = 'true' AS in_flight,
+    parseDateTime64BestEffortOrNull(LogAttributes['dmx.started_at'], 6) AS started_at,
+    parseDateTime64BestEffortOrNull(LogAttributes['dmx.build_start_at'], 6) AS build_start_at,
+    parseDateTime64BestEffortOrNull(LogAttributes['dmx.ready_at'], 6) AS ready_at,
+    LogAttributes['dmx.ready_from_snapshot'] = 'true' AS ready_from_snapshot,
+    LogAttributes['dmx.ready_sha'] AS ready_sha,
+    toUInt32OrZero(LogAttributes['dmx.approvals']) AS approvals,
+    toUInt32OrZero(LogAttributes['dmx.unplanned_stops']) AS unplanned_stops,
+    toUInt32OrZero(LogAttributes['dmx.rework_rounds']) AS rework_rounds,
+    toUInt32OrZero(LogAttributes['dmx.first_pass_checks']) AS first_pass_checks,
+    toUInt32OrZero(LogAttributes['dmx.first_pass_passed']) AS first_pass_passed,
+    LogAttributes['dmx.conformance'] AS conformance,
+    toUInt32OrZero(LogAttributes['dmx.scope_creep']) AS scope_creep,
+    toUInt32OrZero(LogAttributes['dmx.regressions']) AS regressions,
+    toUInt32OrNull(LogAttributes['dmx.pr_number']) AS pr_number,
+    parseDateTime64BestEffortOrNull(LogAttributes['dmx.merged_at'], 6) AS merged_at,
+    LogAttributes['dmx.size'] AS size,
+    toUInt32OrNull(LogAttributes['dmx.lines']) AS lines,
+    toUInt32OrNull(LogAttributes['dmx.files']) AS files,
+    toInt64OrNull(LogAttributes['dmx.changes_after_ready']) AS changes_after_ready
+FROM dmx.otel_logs
+WHERE ServiceName = 'dmx' AND EventName = 'dmx.ticket' AND LogAttributes['dmx.ticket_key'] != '';
+
+INSERT INTO dmx.prs
+SELECT
+    Timestamp AS exported_at,
+    LogAttributes['vcs.repository.url'] AS repo,
+    toUInt32OrZero(LogAttributes['dmx.pr_number']) AS pr_number,
+    LogAttributes['dmx.base'] AS base,
+    LogAttributes['dmx.sha'] AS sha,
+    parseDateTime64BestEffortOrNull(LogAttributes['dmx.opened_at'], 6) AS opened_at,
+    parseDateTime64BestEffortOrNull(LogAttributes['dmx.merged_at'], 6) AS merged_at,
+    toInt64OrNull(LogAttributes['dmx.review_s']) AS review_s,
+    toUInt32OrZero(LogAttributes['dmx.lines']) AS lines,
+    toUInt32OrZero(LogAttributes['dmx.files']) AS files,
+    LogAttributes['dmx.size'] AS size,
+    LogAttributes['dmx.uses_dmx'] = 'true' AS uses_dmx,
+    LogAttributes['dmx.reverted'] = 'true' AS reverted
+FROM dmx.otel_logs
+WHERE ServiceName = 'dmx' AND EventName = 'dmx.pr' AND LogAttributes['dmx.pr_number'] != '';

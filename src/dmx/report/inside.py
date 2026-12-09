@@ -47,8 +47,10 @@ class TicketSection:
     park_hours: float
     tickets: list[TicketTimes] = field(default_factory=list)
     in_flight: int = 0
+    open_tickets: list[TicketTimes] = field(default_factory=list)
     sizes: dict[str, str] = field(default_factory=dict)
     changes_after: dict[str, int] = field(default_factory=dict)
+    delivered_by: dict[str, Merge] = field(default_factory=dict)
 
     @property
     def timed(self) -> list[TicketTimes]:
@@ -176,6 +178,7 @@ def build_ticket_section(
         if t.in_flight:
             if t.started is not None and t.started <= until:
                 section.in_flight += 1
+                section.open_tickets.append(t)
             continue
         if t.delivered and t.ready is not None and since <= t.ready <= until:
             section.tickets.append(t)
@@ -193,6 +196,7 @@ def build_ticket_section(
         if merge is None:
             continue
         section.sizes[t.key] = merge.size
+        section.delivered_by[t.key] = merge
         if fetch_changes and origin and t.ready_sha and merge.head_oid:
             changed = fetch_changes(origin[0], origin[1], t.ready_sha, merge.head_oid)
             if changed is not None:
