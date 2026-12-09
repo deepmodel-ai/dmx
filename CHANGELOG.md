@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.1] — 2026-12-09
+
+**Upgrading from 0.9.0.** Nothing to run: the rules didn't change. Bump the version you pin. `dmx report` now counts PRs it used to miss, so rerun it: figures for repos that fast-forward their integration branch, or that used dmx before 0.6, will change.
+
 ### Fixed
 
 - **(GH-188)** `dmx report` finds PRs hidden behind release merges. When the integration branch is fast-forwarded to the production branch after each release, its first-parent line shows only the release merges, so feature PRs went uncounted. With `gh`, the report now also lists the PRs GitHub shows as merged into each integration branch, and reads each one's size and dmx use from its own merge commit. Each PR's base branch comes from GitHub, and revert detection looks beyond the first-parent line.
@@ -429,7 +433,8 @@ Projects initialized before configurable branch roles may have `.dmx/config.md` 
 - **CI** — GitHub Actions matrix: Python 3.11/3.12/3.13 × ubuntu/macos; ruff, mypy, pytest
 - **Publishing** — OIDC trusted publisher workflow on `v*` tags
 
-[Unreleased]: https://github.com/deepmodel-ai/dmx/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/deepmodel-ai/dmx/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/deepmodel-ai/dmx/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/deepmodel-ai/dmx/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/deepmodel-ai/dmx/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/deepmodel-ai/dmx/compare/v0.8.4...v0.8.5
