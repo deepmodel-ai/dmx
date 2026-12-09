@@ -5,13 +5,19 @@ commit, a squash commit, or a direct push. A merge carries a PR number in
 its subject (``Merge pull request #12 from …`` or ``Title (#12)``); one
 without is a direct commit and isn't counted as a PR.
 
+With ``gh``, the PRs GitHub lists as merged into each integration branch
+are added too, from their own merge commits. That finds PRs the
+first-parent line doesn't show, such as when the integration branch is
+fast-forwarded to the production branch after each release.
+
 For each PR this reads:
 
 - **size:** lines and files changed against the first parent, without
   ``.dmx/``, lock files (:data:`LOCK_FILES`) or files marked
   ``linguist-generated`` in ``.gitattributes`` (GH-184);
 - **uses dmx:** whether it added or changed a ``.dmx/jobs/`` folder that has
-  a ``spec.md``. A PR that only deletes job folders (pruning) doesn't count;
+  a ``spec.md``, or ``.dmx/spec.md``, where dmx kept a ticket's spec before
+  0.6. A PR that only deletes job folders (pruning) doesn't count;
 - **reverted:** whether a later commit on an integration branch says
   ``This reverts commit <sha>`` for its merge;
 - **excluded:** bot authors, and merges between integration, release and
@@ -47,6 +53,7 @@ __all__ = [
     "Merge",
     "fetch_changes_after",
     "fetch_github_pulls",
+    "list_merged_pulls",
     "read_history",
 ]
 
@@ -75,6 +82,15 @@ class GitHubPull:
     head_ref: str
     author_is_bot: bool
     head_oid: str = ""
+    base_ref: str = ""
+
+
+@dataclass(frozen=True)
+class MergedPull:
+    """A PR GitHub lists as merged into a branch, with its merge commit."""
+
+    pull: GitHubPull
+    merge_oid: str
 
 
 @dataclass
@@ -92,6 +108,8 @@ class Merge:
     uses_dmx: bool
     second_parent: str | None
     dmx_folders: list[str] = field(default_factory=list)
+    # Used dmx through ``.dmx/spec.md``, from before job folders: no ticket link.
+    old_layout: bool = False
     head_oid: str = ""
     opened_at: datetime | None = None
     merged_at: datetime | None = None
@@ -316,6 +334,31 @@ def _dmx_folders(root: Path, parent: str, sha: str, jobs_path: str) -> list[str]
     )
 
 
+def _changed_old_spec(root: Path, parent: str, sha: str, dmx_path: str) -> bool:
+    """Whether the merge added or changed ``.dmx/spec.md``, the layout before dmx 0.6."""
+    out = _git(
+        root,
+        "diff",
+        "--name-status",
+        "--no-renames",
+        parent,
+        sha,
+        "--",
+        f":(top){dmx_path}/spec.md",
+    )
+    return any(row[:1] in {"A", "M"} for row in out.splitlines())
+
+
+def _dmx_use(
+    root: Path, parent: str, sha: str, dmx_path: str, jobs_path: str
+) -> tuple[list[str], bool]:
+    """The job folders a merge worked on, and whether it used dmx only through the old layout."""
+    folders = _dmx_folders(root, parent, sha, jobs_path)
+    if folders:
+        return folders, False
+    return [], _changed_old_spec(root, parent, sha, dmx_path)
+
+
 def _iso(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -344,7 +387,6 @@ def _reverted_shas(root: Path, refs: list[str], until: datetime) -> list[str]:
         out = _git(
             root,
             "log",
-            "--first-parent",
             "--grep=This reverts commit",
             "--format=%B%x1e",
             f"--until={_iso(until)}",
@@ -376,7 +418,9 @@ def fetch_github_pulls(
     pulls: dict[int, GitHubPull] = {}
     for start in range(0, len(numbers), _GRAPHQL_BATCH):
         batch = numbers[start : start + _GRAPHQL_BATCH]
-        fields = "number createdAt mergedAt headRefName headRefOid author { __typename }"
+        fields = (
+            "number createdAt mergedAt baseRefName headRefName headRefOid author { __typename }"
+        )
         aliases = " ".join(f"p{n}: pullRequest(number: {n}) {{ {fields} }}" for n in batch)
         query = (
             "query($owner: String!, $name: String!) "
@@ -424,8 +468,84 @@ def fetch_github_pulls(
                 head_ref=str(node.get("headRefName") or ""),
                 author_is_bot=author.get("__typename") == "Bot",
                 head_oid=str(node.get("headRefOid") or ""),
+                base_ref=str(node.get("baseRefName") or ""),
             )
     return pulls, None
+
+
+_PULLS_QUERY = """
+query($owner: String!, $name: String!, $base: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(baseRefName: $base, states: MERGED, first: 100, after: $after,
+                 orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number createdAt mergedAt updatedAt headRefName headRefOid
+        author { __typename }
+        mergeCommit { oid }
+      }
+    }
+  }
+}
+"""
+
+
+def list_merged_pulls(
+    owner: str, name: str, base: str, since: datetime
+) -> tuple[list[MergedPull], str | None]:
+    """PRs GitHub lists as merged into *base* since *since*. Returns them and any problem."""
+    if shutil.which("gh") is None:
+        return [], "`gh` isn't installed"
+    found: list[MergedPull] = []
+    after: str | None = None
+    while True:
+        args = ["gh", "api", "graphql", "-f", f"query={_PULLS_QUERY}"]
+        args += ["-F", f"owner={owner}", "-F", f"name={name}", "-F", f"base={base}"]
+        if after:
+            args += ["-F", f"after={after}"]
+        try:
+            proc = subprocess.run(
+                args, capture_output=True, text=True, timeout=_GH_TIMEOUT_SECONDS, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return found, f"`gh` failed: {exc}"
+        try:
+            payload = json.loads(proc.stdout or "{}")
+        except json.JSONDecodeError:
+            payload = {}
+        repository = (payload.get("data") or {}).get("repository") or {}
+        page = repository.get("pullRequests") or {}
+        if proc.returncode != 0 and not page:
+            detail = proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else "no output"
+            return found, f"`gh api graphql` failed: {detail}"
+        older = False
+        for node in page.get("nodes") or []:
+            if not isinstance(node, dict) or not isinstance(node.get("number"), int):
+                continue
+            updated = _parse_time(node.get("updatedAt"))
+            # Newest updates first: once updates predate the window, so do merges.
+            if updated is not None and updated < since:
+                older = True
+                break
+            created = _parse_time(node.get("createdAt"))
+            merged = _parse_time(node.get("mergedAt"))
+            oid = (node.get("mergeCommit") or {}).get("oid")
+            if created is None or merged is None or not isinstance(oid, str):
+                continue
+            author = node.get("author") or {}
+            pull = GitHubPull(
+                number=node["number"],
+                created_at=created,
+                merged_at=merged,
+                head_ref=str(node.get("headRefName") or ""),
+                author_is_bot=author.get("__typename") == "Bot",
+                head_oid=str(node.get("headRefOid") or ""),
+            )
+            found.append(MergedPull(pull, oid))
+        info = page.get("pageInfo") or {}
+        if older or not info.get("hasNextPage"):
+            return found, None
+        after = str(info.get("endCursor") or "")
 
 
 def fetch_changes_after(owner: str, name: str, base: str, head: str) -> int | None:
@@ -459,11 +579,14 @@ def read_history(
     *,
     fetch_pulls: Callable[[str, str, list[int]], tuple[dict[int, GitHubPull], str | None]]
     | None = fetch_github_pulls,
+    list_pulls: Callable[[str, str, str, datetime], tuple[list[MergedPull], str | None]]
+    | None = list_merged_pulls,
 ) -> History:
     """Read every merge into the integration branches between *since* and *until*.
 
     *root* is the folder that holds ``.dmx/``. *fetch_pulls* reads PR details
-    from GitHub; ``None`` skips GitHub.
+    from GitHub, and *list_pulls* lists the PRs merged into a branch; ``None``
+    skips GitHub.
     """
     top = Path(_git(root, "rev-parse", "--show-toplevel").strip())
     rel = root.resolve().relative_to(top.resolve()).as_posix()
@@ -515,7 +638,7 @@ def read_history(
             if not parents:
                 continue
             lines, files = _size(root, parents[0], sha, dmx_path)
-            folders = _dmx_folders(root, parents[0], sha, jobs_path)
+            folders, old_layout = _dmx_use(root, parents[0], sha, dmx_path, jobs_path)
             merge = Merge(
                 base=branch,
                 sha=sha,
@@ -525,9 +648,10 @@ def read_history(
                 pr_number=_pr_number(subject),
                 lines=lines,
                 files=files,
-                uses_dmx=bool(folders),
+                uses_dmx=bool(folders) or old_layout,
                 second_parent=parents[1] if len(parents) > 1 else None,
                 dmx_folders=folders,
+                old_layout=old_layout,
             )
             if merge.pr_number is None:
                 merge.excluded = EXCLUDED_NO_PR
@@ -539,6 +663,11 @@ def read_history(
                 merge.excluded = EXCLUDED_BRANCH_MERGE
             history.merges.append(merge)
 
+    if fetch_pulls is not None and list_pulls is not None and origin is not None:
+        _add_listed_pulls(
+            root, history, refs, origin, since, until, seen, dmx_path, jobs_path, list_pulls
+        )
+
     reverted = _reverted_shas(root, list(refs.values()), until)
     for merge in history.merges:
         merge.reverted = any(merge.sha.startswith(short) for short in reverted)
@@ -546,6 +675,74 @@ def read_history(
     _add_github(history, origin, is_branch_line, fetch_pulls)
     history.merges.sort(key=lambda m: (m.when, m.sha))
     return history
+
+
+def _commit_parents(root: Path, sha: str) -> tuple[list[str], int, str] | None:
+    """The parents, commit time and author of *sha*, or ``None`` when it isn't here."""
+    try:
+        out = _git(root, "log", "-1", "--format=%P%x1f%ct%x1f%an", sha)
+    except RuntimeError:
+        return None
+    parts = out.strip().split("\x1f")
+    if len(parts) != 3 or not parts[1].isdigit():
+        return None
+    return parts[0].split(), int(parts[1]), parts[2]
+
+
+def _add_listed_pulls(
+    root: Path,
+    history: History,
+    refs: dict[str, str],
+    origin: tuple[str, str],
+    since: datetime,
+    until: datetime,
+    seen: set[str],
+    dmx_path: str,
+    jobs_path: str,
+    list_pulls: Callable[[str, str, str, datetime], tuple[list[MergedPull], str | None]],
+) -> None:
+    """Add PRs merged into each integration branch that its first-parent line didn't show."""
+    missing = 0
+    for branch in refs:
+        listed, problem = list_pulls(origin[0], origin[1], branch, since)
+        # Without gh, the GitHub note already says so.
+        if problem and "isn't installed" not in problem:
+            history.notes.append(f"Couldn't list PRs merged into `{branch}`: {problem}.")
+        for item in listed:
+            pull = item.pull
+            if item.merge_oid in seen or pull.merged_at is None:
+                continue
+            if not since <= pull.merged_at <= until:
+                continue
+            commit = _commit_parents(root, item.merge_oid)
+            if commit is None or not commit[0]:
+                missing += 1
+                continue
+            parents, ctime, author = commit
+            seen.add(item.merge_oid)
+            folders, old_layout = _dmx_use(root, parents[0], item.merge_oid, dmx_path, jobs_path)
+            lines, files = _size(root, parents[0], item.merge_oid, dmx_path)
+            history.merges.append(
+                Merge(
+                    base=branch,
+                    sha=item.merge_oid,
+                    committed_at=datetime.fromtimestamp(ctime, UTC),
+                    author=author,
+                    subject="",
+                    pr_number=pull.number,
+                    lines=lines,
+                    files=files,
+                    uses_dmx=bool(folders) or old_layout,
+                    second_parent=parents[1] if len(parents) > 1 else None,
+                    dmx_folders=folders,
+                    old_layout=old_layout,
+                )
+            )
+    if missing:
+        history.notes.append(
+            f"{missing} merged PR{'' if missing == 1 else 's'} aren't in local history; "
+            "fetch first."
+        )
 
 
 def _add_github(
@@ -573,6 +770,10 @@ def _add_github(
         merge.opened_at = pull.created_at
         merge.merged_at = pull.merged_at
         merge.head_oid = pull.head_oid
+        if pull.base_ref:
+            # A hotfix into production shows on an integration branch that
+            # was fast-forwarded to it; GitHub knows where it really merged.
+            merge.base = pull.base_ref
         if merge.excluded is None and pull.author_is_bot:
             merge.excluded = EXCLUDED_BOT
         if merge.excluded is None and is_branch_line(pull.head_ref):

@@ -9,6 +9,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **(GH-188)** `dmx report` finds PRs hidden behind release merges. When the integration branch is fast-forwarded to the production branch after each release, its first-parent line shows only the release merges, so feature PRs went uncounted. With `gh`, the report now also lists the PRs GitHub shows as merged into each integration branch, and reads each one's size and dmx use from its own merge commit. Each PR's base branch comes from GitHub, and revert detection looks beyond the first-parent line.
+- **(GH-188)** PRs made with dmx before 0.6 count as using dmx. A PR that added or changed `.dmx/spec.md`, where dmx kept a ticket's spec before job folders, used dmx. These PRs aren't linked to a ticket, and the report's notes say how many there were.
+- **(GH-188)** Tickets without a timeline, from before 0.9.0, no longer get time measures or first-pass results. Their only ready moment was the run file's last change, which a later rewrite can move, so their times could be off by days. They're still counted, with rework and spec conformance.
+
 ## [0.9.0] — 2026-12-09
 
 **Upgrading from 0.8.6.** Nothing to run: the rules didn't change. Bump the version you pin. Loop runs start recording their history straight away, in the run files committed with each ticket, and `dmx report` reads it (see [Metrics](https://dmx.deepmodel.ai/metrics)). Live telemetry and the CI export are opt-in: `telemetry: live` in `.dmx/config.md` and dmx installed as `deepmodel-dmx[otel]`. A team with its own loops can set `segment` on each, and `ready_after` on the one that opens the PR; without them, custom loops count as `build` and the ready moment comes from `create-pr`. Older dmx versions read the new run files and loop YAML without errors. From this release, dmx follows semantic versioning strictly: new features come in minor releases, fixes in patch releases.

@@ -199,12 +199,17 @@ class TestMeasure:
                 "status": "complete",
                 "timestamp": _at(0),
                 "updated_at": _at(120),
+                "validator_results": [{"checks": [{"name": "tests_pass", "pass": True}]}],
             }
         )
         t = measure_ticket(ticket, UNTIL)
         assert not t.has_timeline
-        assert t.build_to_ready == pytest.approx(2.0)
-        assert t.working == pytest.approx(2.0)
+        assert t.first_pass == []  # its final results may not have been its first
+        # Counted as delivered, but its only ready moment is the file's last
+        # change, which a rewrite can move: no time measures.
+        assert t.delivered
+        assert t.build_to_ready is None
+        assert t.working == 0.0
 
     def test_first_results_fall_back_to_final_ones_only_when_they_must_be_first(self) -> None:
         clean = _run(
@@ -344,6 +349,7 @@ class TestFromGit:
             until=UNTIL,
             fetch_pulls=pulls,
             fetch_changes=changes,
+            list_pulls=lambda *_args: ([], None),
         )
         assert calls == [("acme", "app", "abc123", "head7")]
         assert report.inside is not None

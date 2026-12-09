@@ -23,8 +23,10 @@ from dmx.report.history import (
     GitHubPull,
     History,
     Merge,
+    MergedPull,
     fetch_changes_after,
     fetch_github_pulls,
+    list_merged_pulls,
     read_history,
 )
 from dmx.report.inside import TicketSection, build_ticket_section
@@ -218,6 +220,8 @@ def build_report(
     fetch_pulls: Callable[[str, str, list[int]], tuple[dict[int, GitHubPull], str | None]]
     | None = fetch_github_pulls,
     fetch_changes: Callable[[str, str, str, str], int | None] | None = fetch_changes_after,
+    list_pulls: Callable[[str, str, str, datetime], tuple[list[MergedPull], str | None]]
+    | None = list_merged_pulls,
     stall_minutes: float = DEFAULT_STALL_MINUTES,
     park_hours: float = DEFAULT_PARK_HOURS,
 ) -> Report:
@@ -231,7 +235,7 @@ def build_report(
     """
     end = until or datetime.now(UTC)
     start = since or end - timedelta(days=DEFAULT_WINDOW_DAYS)
-    history = read_history(root, start, end, fetch_pulls=fetch_pulls)
+    history = read_history(root, start, end, fetch_pulls=fetch_pulls, list_pulls=list_pulls)
     report = compare(history, start, end)
     if history.refs:
         tickets = read_loop_history(root, history.refs, history.jobs_path, end)

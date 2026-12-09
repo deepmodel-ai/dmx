@@ -134,7 +134,7 @@ class TicketSection:
     def notes(self) -> list[str]:
         notes = []
         counts = {
-            "from before dmx kept loop history, so only their start and end are known": sum(
+            "from before dmx kept loop history, so they have no time measures": sum(
                 not t.has_timeline for t in self.tickets
             ),
             "with no activity figures, so their running time all counts as working": sum(

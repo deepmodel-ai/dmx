@@ -89,7 +89,10 @@ class TicketTimes:
 
     @property
     def delivered(self) -> bool:
-        return self.ready is not None and not self.in_flight and self.build_to_ready is not None
+        """Ready and not in flight. A ticket with a timeline also needs its build start."""
+        if self.ready is None or self.in_flight:
+            return False
+        return self.build_to_ready is not None or not self.has_timeline
 
 
 def _hours(delta: timedelta) -> float:
@@ -161,6 +164,10 @@ def _first_results(run: RunRecord) -> list[dict[str, Any]]:
     first = run.data.get("first_validator_results")
     if isinstance(first, list):
         return [r for r in first if isinstance(r, dict)]
+    if not run.timeline:
+        # Without a timeline there's no telling whether the final results
+        # were also the first.
+        return []
     reasons = {entry.get("reason") for entry in run.timeline}
     rework = run.data.get("rework")
     if reasons & set(UNPLANNED_REASONS) or (isinstance(rework, dict) and rework.get("history")):
@@ -237,14 +244,16 @@ def measure_ticket(
                         times.setup_checks.add(check["name"])
     times.conformance, times.scope_creep, times.regressions = _conformance(ticket.validation_report)
 
+    # Without a timeline the ready moment is only the run file's last change,
+    # which a later rewrite such as a layout migration can move, so these
+    # tickets get no time measures.
+    if not times.has_timeline:
+        return times
     if times.build_start is None or ready is None or ready <= times.build_start:
         return times
     times.build_to_ready = _hours(ready - times.build_start)
     if times.started is not None and times.started < times.build_start:
         times.define = _hours(times.build_start - times.started)
-    if not times.has_timeline:
-        times.working = times.build_to_ready
-        return times
 
     pieces = [
         (max(a, times.build_start), min(b, ready), c)

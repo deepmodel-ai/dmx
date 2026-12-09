@@ -217,7 +217,7 @@ def _ticket_tiles(section: TicketSection | None) -> str:
         _tile(
             "Build to ready, p50",
             _hours(btr.p50),
-            f"changes after ready p50: {_lines(changes.p50)}" if changes.n else "",
+            f"changes after ready p50: {_lines(changes.p50)}" if changes.n else f"N {btr.n}",
         ),
         _tile(
             "Agent working",
@@ -404,14 +404,16 @@ def _time_section(section: TicketSection) -> str:
         else _muted("No ticket in the window has a timeline.")
     )
     approval = section.approval_wait()
-    parts.append("<h3>Build to ready and approval wait</h3>")
-    sized, coarse = section.build_to_ready_by_size()
-    rows = [[f"Build to ready, {_e(b)}", _summary(v)] for b, v in sized]
-    rows.insert(0, ["Build to ready, all", _summary(section.build_to_ready())])
-    rows.append(["Approval wait", _summary(approval)])
-    parts.append(_table(["", ""], rows))
-    if coarse:
-        parts.append(_muted("Size bands with fewer than 5 tickets are merged into wider ones."))
+    btr = section.build_to_ready()
+    if btr.n or approval.n:
+        parts.append("<h3>Build to ready and approval wait</h3>")
+        sized, coarse = section.build_to_ready_by_size()
+        rows = [["Build to ready, all", _summary(btr)]]
+        rows += [[f"Build to ready, {_e(b)}", _summary(v)] for b, v in sized]
+        rows.append(["Approval wait", _summary(approval)])
+        parts.append(_table(["", ""], rows))
+        if coarse and sized:
+            parts.append(_muted("Size bands with fewer than 5 tickets are merged into wider ones."))
     return "\n".join(parts)
 
 
@@ -462,8 +464,8 @@ def _tickets_table(section: TicketSection) -> str:
             _e(t.job_id),
             _date(t.ready),
             _hours(t.build_to_ready),
-            _hours(t.working),
-            _hours(sum(t.waiting.values())),
+            _hours(t.working) if t.has_timeline else "—",
+            _hours(sum(t.waiting.values())) if t.has_timeline else "—",
             str(t.unplanned_stops),
             str(t.rework_rounds),
             _e(t.conformance or "—"),
@@ -503,11 +505,18 @@ def _notes(report: Report) -> str:
     for reason, count in sorted(report.excluded.items()):
         notes.append(f"Not counted ({reason}): {count}.")
     notes.append(
-        "A PR used dmx when it added or changed a `.dmx/jobs/` folder with a `spec.md`. "
-        "Size counts lines changed outside `.dmx/`, leaving out lock files and files marked "
+        "A PR used dmx when it added or changed a `.dmx/jobs/` folder with a `spec.md`, or "
+        "`.dmx/spec.md` (dmx before 0.6). Size counts lines changed outside `.dmx/`, "
+        "leaving out lock files and files marked "
         "`linguist-generated` in `.gitattributes`: XS up to 10, S up to 100, M up to 500, "
         "L up to 1,000, XL more."
     )
+    old_layout = sum(m.old_layout for m in report.prs)
+    if old_layout:
+        notes.append(
+            f"{old_layout} PR{'' if old_layout == 1 else 's'} used dmx through `.dmx/spec.md`, "
+            "from before job folders, so they aren't linked to a ticket."
+        )
     notes.append(
         f"Figures are p50 and p85 with N; p85 is shown from N = {MIN_N_P85}. Every value is in "
         "the CSVs."
