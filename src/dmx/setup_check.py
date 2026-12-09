@@ -410,6 +410,45 @@ def _branch_base_alternates(root: Path) -> list[Finding]:
     return findings
 
 
+def _telemetry(root: Path) -> list[Finding]:
+    """Live telemetry (GH-177): whether it is on, and where it sends."""
+    from dmx import telemetry  # noqa: PLC0415
+
+    mode = telemetry.configured_mode(root)
+    if mode is None or mode in {"off", "none", "false"}:
+        return []
+    if mode != telemetry.LIVE:
+        return [
+            Finding(
+                "warn",
+                f"telemetry: {mode} in .dmx/config.md is not a setting dmx knows; nothing is sent",
+                "set `telemetry: live`, or remove the line",
+            )
+        ]
+    if not telemetry.sdk_available():
+        return [
+            Finding(
+                "warn",
+                "telemetry: live is set, but the otel extra isn't installed, so nothing is sent",
+                "run dmx from deepmodel-dmx[otel] (in the MCP config: "
+                '"--from", "deepmodel-dmx[otel]@latest")',
+            )
+        ]
+    findings = [Finding("ok", f"telemetry: live, to {telemetry.endpoint()}")]
+    protocol = os.environ.get("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL") or os.environ.get(
+        "OTEL_EXPORTER_OTLP_PROTOCOL"
+    )
+    if protocol and protocol != "http/protobuf":
+        findings.append(
+            Finding(
+                "warn",
+                f"OTEL_EXPORTER_OTLP_PROTOCOL is {protocol}; dmx sends http/protobuf only",
+                "point the endpoint at the collector's OTLP/HTTP port (usually 4318)",
+            )
+        )
+    return findings
+
+
 def check_setup(root: Path) -> list[Finding]:
     """Every Setup finding for the repo at *root*, problems after the summary line."""
     if not has_components(root):
@@ -421,6 +460,7 @@ def check_setup(root: Path) -> list[Finding]:
             + _locks(root, None)
             + _stray_dmx(root)
             + _old_paths(root)
+            + _telemetry(root)
         )
     components = load_components(root)
     count = len(components.components)
@@ -441,6 +481,7 @@ def check_setup(root: Path) -> list[Finding]:
     findings += _old_paths(root)
     findings += _learning_tags(root, components)
     findings += _ticket_defaults(root)
+    findings += _telemetry(root)
     return findings
 
 

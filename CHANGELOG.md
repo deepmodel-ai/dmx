@@ -35,6 +35,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - **Output:** a section in the HTML and a third file, `dmx-report-<date>-tickets.csv`, with one row per ticket.
   - **Recording:** loop runs now keep `first_validator_results`, the first evaluation, which later rounds used to replace.
 
+- **(GH-177)** Live telemetry: dmx can send loop history to OpenTelemetry while work happens, for a live view of work in progress, waits and stalls. It's off by default.
+  - **Turning it on:** `telemetry: live` in `.dmx/config.md`, and dmx installed with the `otel` extra (`deepmodel-dmx[otel]`). The endpoint and headers come from the standard `OTEL_EXPORTER_OTLP_*` variables. dmx sends OTLP over HTTP.
+  - **What's sent,** as OTLP log records: each timeline entry (`dmx.transition`) with the same `id` as the committed entry and the run's `derived` figures, and a heartbeat (`dmx.heartbeat`) every 5 minutes for each open run the dmx server has touched. Every record carries the repository (`host/owner/name`), ticket, job, loop and run IDs, the segment, status, dmx version and client.
+  - **Never sent:** code, diffs, spec or task text, findings, file paths, ticket titles or author identities. The time of each call stays on the developer's machine.
+  - **Never in the way:** the OpenTelemetry SDK batches and retries on its own thread, so a slow or unreachable endpoint doesn't slow a loop. With telemetry off, or without the extra, nothing is sent and the SDK isn't imported.
+  - **`dmx check`** shows where telemetry goes, and warns when `telemetry: live` is set without the extra, or with a setting dmx doesn't know.
+  - **A reference setup** in `examples/telemetry/`: an OpenTelemetry Collector writing to ClickHouse, a `dmx.events` table that removes duplicates by record `id`, and a Grafana dashboard showing work in progress by state, stalled runs, waiting time by reason, and headline figures.
+  - **A ticket's first run** now creates its `ticket.json` before the run's first state write, so the first record carries the ticket ID.
+
 ### Changed
 
 - **(GH-173)** `validate` leaves loop state under `.dmx/jobs/` out of the diff it reviews, using `':(top,exclude).dmx/jobs/**/*.json'`, which also works from a monorepo subfolder. Run files committed during a ticket were part of the reviewed diff and cost tokens for nothing.
